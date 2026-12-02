@@ -1,0 +1,30 @@
+services:
+  api-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: api_gateway_container
+    ports:
+      - "8080:8080"
+    # A second gateway process should use the same network alias `gateway`
+    # and must not receive a signing key.
+    networks:
+      shared_file_network:
+        aliases:
+          - gateway
+    environment:
+      - LISTEN_ADDR=:8080
+      - AUTH_URL=http://auth:8081
+      - AUTH_JWKS_URL=http://auth:8081/.well-known/jwks.json
+      - MASTER_ADDRESS=master_server_container:50052
+      - MASTER_SEEDS=master_server_container:50052,master_standby_container:50052
+      - SERVICE_CLIENT_SECRET=${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+      # Optional mTLS. Leave these unset to keep HTTP.
+      # Set TLS_CERT_FILE and TLS_KEY_FILE to serve HTTPS.
+      # Also set TLS_CLIENT_CA_FILE to require and verify client certificates.
+      # TLS_CERT_FILE, TLS_KEY_FILE, TLS_CLIENT_CA_FILE
+    command: ["./gateway"]
+
+networks:
+  shared_file_network:
+    external: true

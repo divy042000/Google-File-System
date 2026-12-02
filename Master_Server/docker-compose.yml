@@ -1,0 +1,90 @@
+services:
+  master-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: master_server_container
+    ports:
+      - "50052:50052"
+    networks:
+      - shared_file_network
+    volumes:
+      - master_data:/data
+    command: ["./masterserver"]
+    depends_on:
+      - mongodb
+    environment:
+      - MONGO_URI=mongodb://mongodb:27017/gfs_db
+      - EVENT_MONGO_URI=mongodb://mongodb:27017/gfs_db
+      - MASTER_ROLE=primary
+      - MASTER_NODE_ID=master-1
+      - MASTER_ADVERTISE_ADDR=master_server_container:50052
+      - LISTEN_ADDR=:50052
+      - MASTER_SEEDS=master_server_container:50052,master_standby_container:50052
+      - AUTH_URL=http://auth:8081
+      - AUTH_JWKS_URL=http://auth:8081/.well-known/jwks.json
+      - SERVICE_CLIENT_SECRET=${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+
+  master-standby:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: master_standby_container
+    ports:
+      - "50055:50052"
+    networks:
+      - shared_file_network
+    volumes:
+      - master_standby_data:/data
+    command: ["./masterserver"]
+    depends_on:
+      - mongodb
+      - mongodb-standby
+      - master-server
+    environment:
+      - MONGO_URI=mongodb://mongodb-standby:27017/gfs_db
+      - EVENT_MONGO_URI=mongodb://mongodb:27017/gfs_db
+      - MASTER_ROLE=standby
+      - MASTER_NODE_ID=master-2
+      - MASTER_ADVERTISE_ADDR=master_standby_container:50052
+      - PRIMARY_ADDR=master_server_container:50052
+      - LISTEN_ADDR=:50052
+      - MASTER_SEEDS=master_server_container:50052,master_standby_container:50052
+      - AUTH_URL=http://auth:8081
+      - AUTH_JWKS_URL=http://auth:8081/.well-known/jwks.json
+      - SERVICE_CLIENT_SECRET=${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+      - MAX_LAG=50
+
+  mongodb:
+    image: mongo:7.0
+    container_name: master_server_mongodb_1
+    ports:
+      - "27017:27017"
+    networks:
+      - shared_file_network
+    volumes:
+      - mongo_data:/data/db
+    environment:
+      - MONGO_INITDB_DATABASE=gfs_db
+
+  mongodb-standby:
+    image: mongo:7.0
+    container_name: master_standby_mongodb_1
+    ports:
+      - "27018:27017"
+    networks:
+      - shared_file_network
+    volumes:
+      - mongo_standby_data:/data/db
+    environment:
+      - MONGO_INITDB_DATABASE=gfs_db
+
+volumes:
+  master_data:
+  master_standby_data:
+  mongo_data:
+  mongo_standby_data:
+
+networks:
+  shared_file_network:
+    external: true

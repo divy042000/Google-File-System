@@ -1,0 +1,36 @@
+services:
+  auth-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: auth_server_container
+    ports:
+      - "8081:8081"
+    networks:
+      shared_file_network:
+        aliases:
+          - auth
+    volumes:
+      - auth_keys:/data
+    environment:
+      - MONGO_URI=mongodb://master_server_mongodb_1:27017
+      - LISTEN_ADDR=:8081
+      - KEY_PATH=/data/signing-key.json
+      - BOOTSTRAP_ADMIN_USER=${BOOTSTRAP_ADMIN_USER:-admin}
+      - BOOTSTRAP_ADMIN_PASSWORD=${BOOTSTRAP_ADMIN_PASSWORD:-admin-change-me}
+      - SERVICE_CLIENT_SECRET=${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+      # Optional mTLS. Leave these unset to keep HTTP.
+      # Set TLS_CERT_FILE and TLS_KEY_FILE to serve HTTPS.
+      # Also set TLS_CLIENT_CA_FILE to require and verify client certificates.
+      # TLS_CERT_FILE, TLS_KEY_FILE, TLS_CLIENT_CA_FILE
+      # Optional external identity provider. POST /v1/auth/oidc returns 404 unless all three are set.
+      # OIDC_ISSUER is the expected iss claim. OIDC_AUDIENCE is the expected aud claim.
+      # OIDC_JWKS_URL is the provider's JWKS document. OIDC_ISSUER, OIDC_AUDIENCE, OIDC_JWKS_URL
+    command: ["./authserver"]
+
+volumes:
+  auth_keys:
+
+networks:
+  shared_file_network:
+    external: true

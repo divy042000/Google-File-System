@@ -1,0 +1,20 @@
+version: "3.8"
+services:
+  client:
+    build:
+      context: .
+      dockerfile: dockerfile
+    container_name: gfs_client_container
+    networks:
+      - shared_file_network
+    environment:
+      - AUTH_URL=http://auth:8081
+      - GATEWAY_URL=http://gateway:8080
+    volumes:
+      - ./data:/data
+    tty: true          # Allocate a TTY for interactive input
+    stdin_open: true   # Keep stdin open
+    command: ["/app/gfs-client"]
+networks:
+  shared_file_network:
+    external: true

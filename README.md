@@ -16,7 +16,7 @@ gfs-client ──login──► auth-server (:8081)
 | **api-gateway** | Verifies JWTs via cached JWKS, enforces RBAC, talks to master |
 | **Master** | Namespace, placement, heartbeats; primary + hot standby (Mongo lease + event log) |
 | **Chunk servers** | Single `chunkserver` module; three replicas store CDC chunks with chain replication |
-| **gfs-client** | Session CLI: login / write / read / append / list / delete |
+| **gfs-client** | Session CLI: login / write / read / append / list / ls / mkdir / rmdir / rename / delete |
 
 ## Quick start
 
@@ -84,8 +84,13 @@ CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (unit + `go vet` + co
 
 Kubernetes: [`deploy/k8s/`](deploy/k8s/) (PVCs, probes, StatefulSet chunk servers).
 
+Backup: [`deploy/BACKUP.md`](deploy/BACKUP.md).
+
 ## Notes
 
-- Chunk bytes never pass through the gateway; the client uses short-lived **capability** JWTs.
+- Chunk bytes never pass through the gateway; the client uses short-lived **capability** JWTs (revocable per file via `/v1/capabilities/revoke-file`).
 - Standby master shares the primary Mongo URI for metadata (HA hardening).
+- Namespaces: `POST/GET/DELETE /v1/dirs`, `POST /v1/dirs/rename`; CLI `mkdir` / `ls` / `rmdir` / `rename`.
+- Write leases + chunk version fencing on `ReportChunk`; drain/rebalance/compaction via `/v1/admin/*`.
+- Optional gRPC TLS: `GRPC_TLS_CA_FILE` (+ client cert/key for mTLS).
 - CDC defaults: min 16 MiB / avg 64 MiB / max 128 MiB (`SHARDFS_*_CHUNK_BYTES`).

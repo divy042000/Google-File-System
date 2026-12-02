@@ -141,6 +141,13 @@
       <h2>Cluster</h2>
       <div class="row">
         <button type="button" id="cluster-btn">Refresh cluster</button>
+        <button type="button" class="secondary" id="rebalance-btn">Rebalance</button>
+        <button type="button" class="secondary" id="compact-btn">Compact</button>
+      </div>
+      <label for="drain-id">Drain server id</label>
+      <input id="drain-id" placeholder="chunk_server_1" />
+      <div class="row">
+        <button type="button" id="drain-btn">Drain</button>
       </div>
       <div id="cluster-status" class="status"></div>
     </section>
@@ -221,6 +228,19 @@
       }
     });
 
+    async function authedPost(path, body) {
+      const token = savedToken();
+      if (!token) throw new Error("Sign in first");
+      const res = await fetch(gatewayBase() + path, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify(body || {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      return data;
+    }
+
     document.getElementById("cluster-btn").addEventListener("click", async () => {
       const status = document.getElementById("cluster-status");
       const token = savedToken();
@@ -238,15 +258,33 @@
           setStatus(status, body.error || ("cluster failed: " + res.status), false);
           return;
         }
-        setStatus(status,
-          "subject=" + body.subject +
-          " files=" + body.file_count +
-          " bytes_used=" + body.bytes_used +
-          " bytes_limit=" + body.bytes_limit +
-          " master=" + body.master, true);
+        setStatus(status, JSON.stringify(body, null, 2), true);
       } catch (err) {
         setStatus(status, String(err), false);
       }
+    });
+
+    document.getElementById("rebalance-btn").addEventListener("click", async () => {
+      const status = document.getElementById("cluster-status");
+      try {
+        const body = await authedPost("/v1/admin/rebalance", {});
+        setStatus(status, JSON.stringify(body), true);
+      } catch (err) { setStatus(status, String(err), false); }
+    });
+    document.getElementById("compact-btn").addEventListener("click", async () => {
+      const status = document.getElementById("cluster-status");
+      try {
+        const body = await authedPost("/v1/admin/compact", {});
+        setStatus(status, JSON.stringify(body), true);
+      } catch (err) { setStatus(status, String(err), false); }
+    });
+    document.getElementById("drain-btn").addEventListener("click", async () => {
+      const status = document.getElementById("cluster-status");
+      const id = document.getElementById("drain-id").value.trim();
+      try {
+        const body = await authedPost("/v1/admin/drain", { server_id: id });
+        setStatus(status, JSON.stringify(body), true);
+      } catch (err) { setStatus(status, String(err), false); }
     });
 
     document.getElementById("files-btn").addEventListener("click", async () => {

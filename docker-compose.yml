@@ -119,10 +119,12 @@ services:
       AUTH_JWKS_URL: http://auth:8081/.well-known/jwks.json
       MASTER_ADDRESS: master_server_container:50052
       MASTER_SEEDS: master_server_container:50052,master_standby_container:50052
+      MASTER_HTTP_URL: http://master_server_container:8082
       SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
       QUOTA_RPS: ${QUOTA_RPS:-20}
       QUOTA_BURST: ${QUOTA_BURST:-40}
       STORAGE_QUOTA_BYTES: ${STORAGE_QUOTA_BYTES:-0}
+      STORAGE_QUOTA_FILE: /tmp/shardfs_storage_quotas.json
 
   chunk-server-1:
     build:

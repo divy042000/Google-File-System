@@ -272,6 +272,48 @@ func (s *Session) List() ([]control.ListedFile, error) {
 	return nil, fmt.Errorf("list: %w", last)
 }
 
+func (s *Session) Mkdir(remotePath string) error {
+	remotePath, err := canonicalRemote(remotePath)
+	if err != nil {
+		return err
+	}
+	return s.control.Mkdir(remotePath)
+}
+
+func (s *Session) Rmdir(remotePath string) error {
+	remotePath, err := canonicalRemote(remotePath)
+	if err != nil {
+		return err
+	}
+	return s.control.Rmdir(remotePath)
+}
+
+func (s *Session) Rename(from, to string) error {
+	from, err := canonicalRemote(from)
+	if err != nil {
+		return err
+	}
+	to, err = canonicalRemote(to)
+	if err != nil {
+		return err
+	}
+	return s.control.Rename(from, to)
+}
+
+func (s *Session) ListDir(remotePath string) (map[string]any, error) {
+	if remotePath == "" {
+		remotePath = "/"
+	}
+	if remotePath != "/" {
+		var err error
+		remotePath, err = canonicalRemote(remotePath)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s.control.ListDir(remotePath)
+}
+
 // Delete removes remotePath through the gateway.
 func (s *Session) Delete(remotePath string) error {
 	remotePath, err := canonicalRemote(remotePath)

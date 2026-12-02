@@ -51,6 +51,8 @@ func (ms *MasterServer) applyEvent(ctx context.Context, ev EventDoc) error {
 		err = ms.applyServerDeactivated(ctx, ev.Payload)
 	case EventSnapshotMarker:
 		err = nil
+	case EventDirCreated, EventDirDeleted, EventPathRenamed:
+		err = nil
 	default:
 		log.Printf("⚠️ unknown event type %s seq=%d", ev.Type, ev.Seq)
 	}

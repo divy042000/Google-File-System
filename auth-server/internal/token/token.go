@@ -39,10 +39,11 @@ type Key struct {
 	// Nil skips the check. Capability and service tokens are not passed here.
 	Revoked func(jti string) bool
 
-	mu   sync.Mutex
-	path string
-	doc  jwkFile
-	now  func() time.Time
+	mu            sync.Mutex
+	path          string
+	doc           jwkFile
+	now           func() time.Time
+	revokedFiles  map[string]time.Time // file_name -> revoke deadline
 }
 
 type AccessClaims struct {
@@ -308,7 +309,45 @@ func (k *Key) ParseCapability(raw string) (*CapabilityClaims, error) {
 	if claims.Typ != TypeCapability {
 		return nil, fmt.Errorf("token type %q is not a capability", claims.Typ)
 	}
+	if k.FileRevoked(claims.FileName) {
+		return nil, fmt.Errorf("capability for file %q revoked", claims.FileName)
+	}
 	return claims, nil
+}
+
+// RevokeFile marks fileName so subsequent capability parses fail until expiry.
+func (k *Key) RevokeFile(fileName string, until time.Time) {
+	if k == nil || fileName == "" {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.revokedFiles == nil {
+		k.revokedFiles = map[string]time.Time{}
+	}
+	k.revokedFiles[fileName] = until
+}
+
+// FileRevoked reports whether capabilities for fileName are currently revoked.
+func (k *Key) FileRevoked(fileName string) bool {
+	if k == nil || fileName == "" {
+		return false
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	until, ok := k.revokedFiles[fileName]
+	if !ok {
+		return false
+	}
+	now := time.Now()
+	if k.now != nil {
+		now = k.now()
+	}
+	if now.After(until) {
+		delete(k.revokedFiles, fileName)
+		return false
+	}
+	return true
 }
 
 func newJTI() (string, error) {

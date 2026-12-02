@@ -54,7 +54,8 @@ func main() {
 		AuthURL:       authURL,
 		ServiceSecret: os.Getenv("SERVICE_CLIENT_SECRET"),
 		Quota:         quota.FromEnv(),
-		Storage:       quota.StorageFromEnv(),
+		Storage:       quota.PersistentFromEnv(),
+		Control:       master.ControlFromEnv(),
 	}
 	if err := listen(addr, srv.Handler()); err != nil {
 		log.Fatal(err)

@@ -61,6 +61,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/audit", s.postAudit)
 	mux.HandleFunc("GET /v1/audit", s.listAudit)
 	mux.HandleFunc("POST /v1/capabilities", s.capability)
+	mux.HandleFunc("POST /v1/capabilities/revoke-file", s.revokeFile)
 	mux.HandleFunc("POST /v1/service-token", s.serviceToken)
 	return mux
 }
@@ -291,6 +292,33 @@ func (s *Server) revStore() revocationStore {
 		return nil
 	}
 	return s.Store
+}
+
+func (s *Server) revokeFile(w http.ResponseWriter, r *http.Request) {
+	claims, ok := s.requireAccess(w, r, rbac.PermFilesWrite, "")
+	if !ok {
+		return
+	}
+	var body struct {
+		FileName string `json:"file_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	path, err := rbac.CanonicalRemote(body.FileName)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !rbac.Allows(claims.Grants, rbac.PermFilesWrite, path) {
+		writeErr(w, http.StatusForbidden, "missing permission files:write")
+		return
+	}
+	until := time.Now().Add(token.CapabilityTTL)
+	s.Key.RevokeFile(path, until)
+	s.auditAuth(claims.Subject, "capability.revoke_file", path, true)
+	writeJSON(w, http.StatusOK, map[string]any{"revoked_file": path, "until": until.UTC().Format(time.RFC3339)})
 }
 
 func (s *Server) requireAccess(w http.ResponseWriter, r *http.Request, perm, fileName string) (*token.AccessClaims, bool) {

@@ -24,8 +24,10 @@ type Server struct {
 	HTTP          *http.Client
 	// Quota limits authenticated requests per subject. Nil disables limiting.
 	Quota *quota.Limiter
-	// Storage enforces per-subject byte caps. Nil or zero limit disables.
-	Storage *quota.StorageTracker
+	// Storage enforces per-subject byte caps (persisted when configured).
+	Storage *quota.PersistentStorage
+	// Control reaches the master HEALTH_ADDR HTTP API (dirs/drain/admin).
+	Control *master.Control
 }
 
 func (s *Server) Handler() http.Handler {
@@ -47,11 +49,20 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /admin", adminHandler())
 	mux.Handle("GET /admin/", adminHandler())
 	mux.HandleFunc("GET /v1/admin/cluster", s.adminCluster)
+	mux.HandleFunc("POST /v1/admin/drain", s.adminDrain)
+	mux.HandleFunc("POST /v1/admin/rebalance", s.adminRebalance)
+	mux.HandleFunc("POST /v1/admin/compact", s.adminCompact)
+	mux.HandleFunc("POST /v1/dirs", s.mkdir)
+	mux.HandleFunc("DELETE /v1/dirs", s.rmdir)
+	mux.HandleFunc("GET /v1/dirs", s.listDir)
+	mux.HandleFunc("POST /v1/dirs/rename", s.renamePath)
+	mux.HandleFunc("PUT /v1/files", s.overwriteFile)
 	mux.HandleFunc("POST /v1/files/append", s.appendFile)
 	mux.HandleFunc("POST /v1/files", s.createFile)
 	mux.HandleFunc("GET /v1/files", s.getFile)
 	mux.HandleFunc("DELETE /v1/files", s.deleteFile)
 	mux.HandleFunc("POST /v1/capabilities", s.renewCapability)
+	mux.HandleFunc("POST /v1/capabilities/revoke-file", s.revokeFileCaps)
 	return mux
 }
 
@@ -343,14 +354,20 @@ func (s *Server) adminCluster(w http.ResponseWriter, r *http.Request) {
 			fileCount = len(recs)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"gateway":     "ok",
 		"subject":     claims.Subject,
 		"file_count":  fileCount,
 		"bytes_used":  used,
 		"bytes_limit": limit,
 		"master":      s.Master != nil,
-	})
+	}
+	if s.Control != nil {
+		if st, err := s.Control.Status(r.Context()); err == nil {
+			out["cluster"] = st
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) renewCapability(w http.ResponseWriter, r *http.Request) {

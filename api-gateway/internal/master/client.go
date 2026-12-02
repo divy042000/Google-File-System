@@ -10,7 +10,6 @@ import (
 	"api-gateway/masterpb"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 type Client struct {
@@ -24,7 +23,7 @@ type Client struct {
 }
 
 func defaultDial(addr string) (*grpc.ClientConn, error) {
-	return grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	return grpc.NewClient(addr, dialTransport())
 }
 
 // DialPrimary discovers the lease holder among seeds and dials that address.

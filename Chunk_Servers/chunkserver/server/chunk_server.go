@@ -501,10 +501,16 @@ func (cs *ChunkServer) reportChunkToMaster(chunkID string) {
 	cs.heartbeatManager.SetMasterAddress(addr)
 
 	client := pb.NewMasterServiceClient(conn)
+	ver := int32(1)
+	if hash, idx, err := splitChunkID(chunkID); err == nil {
+		if v := storage.ChunkVersion(cs.storagePath, hash, idx); v > 0 {
+			ver = int32(v)
+		}
+	}
 	req := &pb.ChunkReport{
 		ChunkId:  chunkID,
 		ServerId: cs.serverID,
-		Version:  1,
+		Version:  ver,
 	}
 	resp, err := client.ReportChunk(ctx, req)
 	err = afterNotPrimary(err, func() error {

@@ -80,6 +80,10 @@ func (ms *MasterServer) processAppendFileJob(req *pb.AppendFileRequest) (*pb.App
 	if err := validateNewChunks(req.ChunkSizes, req.ChunkHashes, req.ChunkCount, req.TotalSize); err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%s", err.Error())
 	}
+	if _, err := ms.fileLeases.Acquire(req.FileName, req.ClientId, 2*time.Minute); err != nil {
+		return nil, status.Errorf(codes.Aborted, "write lease: %v", err)
+	}
+	defer ms.fileLeases.Release(req.FileName, req.ClientId)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 

@@ -41,13 +41,41 @@ func WriteChunk(storagePath string, chunkHash string, chunkIndex int32, data []b
 		return fmt.Errorf("failed to write chunk data: %w", err)
 	}
 
-	// Save metadata with checksum
-	metadata := ChunkMetadata{Checksum: checksum}
+	version := 1
+	if existing, err := LoadMetadata(metaPath); err == nil && existing.Version > 0 {
+		version = existing.Version + 1
+	}
+	metadata := ChunkMetadata{Checksum: checksum, Version: version}
 	if err := SaveMetadata(metaPath, metadata); err != nil {
 		return fmt.Errorf("failed to save metadata: %w", err)
 	}
 
 	return nil
+}
+
+// LoadMetadata reads chunk .meta JSON if present.
+func LoadMetadata(metaPath string) (ChunkMetadata, error) {
+	var meta ChunkMetadata
+	b, err := os.ReadFile(metaPath)
+	if err != nil {
+		return meta, err
+	}
+	if err := json.Unmarshal(b, &meta); err != nil {
+		return meta, err
+	}
+	return meta, nil
+}
+
+// ChunkVersion returns the on-disk version for a chunk (0 if missing).
+func ChunkVersion(storagePath, chunkHash string, chunkIndex int32) int {
+	sanitizedHash := strings.ReplaceAll(chunkHash, "/", "_")
+	baseName := fmt.Sprintf("%s_%d", sanitizedHash, chunkIndex)
+	metaPath := filepath.Join(storagePath, baseName+".meta")
+	meta, err := LoadMetadata(metaPath)
+	if err != nil {
+		return 0
+	}
+	return meta.Version
 }
 
 

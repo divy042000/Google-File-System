@@ -45,6 +45,12 @@ type MasterServer struct {
 	snapshotCol     *mongo.Collection
 	// dedup reuses leader+replica placement for identical chunk hashes across files.
 	dedup *DedupIndex
+	// fileLeases provide exclusive write locks (Phase I).
+	fileLeases *fileLeaseTable
+	// chunkVersions maps chunk_id -> highest accepted version for fencing.
+	chunkVersions sync.Map
+	// drainingServers are chunk servers being evacuated (Phase III).
+	drainingServers sync.Map
 }
 
 type SafeMap struct {
@@ -171,6 +177,7 @@ func NewMasterServer() (*MasterServer, error) {
 		listenAddr:      envOr("LISTEN_ADDR", ":50052"),
 		primaryAddr:     envOr("PRIMARY_ADDR", "master_server_container:50052"),
 		dedup:           NewDedupIndex(),
+		fileLeases:      newFileLeaseTable(),
 	}
 	role := strings.ToLower(envOr("MASTER_ROLE", RolePrimary))
 	if role != RoleStandby {
@@ -328,7 +335,7 @@ func NewMasterServer() (*MasterServer, error) {
 				log.Printf("❌ Invalid data for ReportChunkJob")
 				return JobResult{Success: false, Error: fmt.Errorf("invalid data type")}
 			}
-			log.Printf("📦 Chunk %s reported by %s", req.ChunkId, req.ServerId)
+			log.Printf("📦 Chunk %s reported by %s v=%d", req.ChunkId, req.ServerId, req.Version)
 
 			if !ms.dataManager.IsServerRegistered(req.ServerId) {
 				log.Printf("⚠️ Unregistered server %s", req.ServerId)
@@ -337,6 +344,20 @@ func NewMasterServer() (*MasterServer, error) {
 					Data:    &pb.ChunkResponse{Success: false, Message: "Unregistered server"},
 					Error:   fmt.Errorf("server %s not registered", req.ServerId),
 				}
+			}
+			// Version fencing: reject stale replicas.
+			if req.Version > 0 {
+				if cur, ok := ms.chunkVersions.Load(req.ChunkId); ok {
+					if prev, _ := cur.(int32); req.Version < prev {
+						log.Printf("⚠️ stale chunk version %s got=%d have=%d", req.ChunkId, req.Version, prev)
+						return JobResult{
+							Success: false,
+							Data:    &pb.ChunkResponse{Success: false, Message: "stale chunk version"},
+							Error:   fmt.Errorf("stale version"),
+						}
+					}
+				}
+				ms.chunkVersions.Store(req.ChunkId, req.Version)
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -654,6 +675,7 @@ func NewMasterServer() (*MasterServer, error) {
 	ms.StartRepairLoop()
 	ms.StartDeleteRetryLoop()
 	ms.StartOrphanGCLoop()
+	ms.StartCompactionLoop()
 	if ms.IsPrimary() {
 		if err := ms.rebuildChunkRefsFromMetadata(context.Background()); err != nil {
 			log.Printf("⚠️ rebuild chunk refs on start: %v", err)
@@ -708,6 +730,7 @@ func (ms *MasterServer) startHealthHTTP() {
 		_, _ = w.Write([]byte(`{"status":"ready","role":"` + ms.Role() + `"}`))
 	})
 	mux.HandleFunc("/metrics", ms.metricsHandler)
+	ms.registerControlHTTP(mux)
 	go func() {
 		log.Printf("master health listening on %s", addr)
 		if err := http.ListenAndServe(addr, mux); err != nil {
@@ -1075,6 +1098,10 @@ func (ms *MasterServer) processRegisterFileJob(req *pb.RegisterFileRequest) (*pb
 		log.Printf("❌ Invalid chunk data: count=%d, sizes=%d, hashes=%d", req.ChunkCount, len(req.ChunkSizes), len(req.ChunkHashes))
 		return nil, status.Errorf(codes.InvalidArgument, "invalid chunk count or sizes/hashes")
 	}
+	if _, err := ms.fileLeases.Acquire(req.FileName, req.ClientId, 2*time.Minute); err != nil {
+		return nil, status.Errorf(codes.Aborted, "write lease: %v", err)
+	}
+	defer ms.fileLeases.Release(req.FileName, req.ClientId)
 
 	// Register file metadata
 	log.Printf("📦 Registering file metadata for %s", req.FileName)
@@ -1171,6 +1198,9 @@ func (ms *MasterServer) assignChunks(req *pb.RegisterFileRequest, fileID string)
 	}
 	candidateAddrs := make([]string, 0, len(servers))
 	for _, id := range servers {
+		if _, draining := ms.drainingServers.Load(id); draining {
+			continue
+		}
 		if addr, ok := addresses[id]; ok {
 			candidateAddrs = append(candidateAddrs, addr)
 		}

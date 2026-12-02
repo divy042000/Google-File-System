@@ -164,6 +164,26 @@ func (c *Client) List() ([]ListedFile, error) {
 	return out.Files, nil
 }
 
+func (c *Client) Mkdir(path string) error {
+	return c.do(http.MethodPost, "/v1/dirs", map[string]string{"path": path}, nil)
+}
+
+func (c *Client) Rmdir(path string) error {
+	return c.do(http.MethodDelete, "/v1/dirs?path="+url.QueryEscape(path), nil, nil)
+}
+
+func (c *Client) Rename(from, to string) error {
+	return c.do(http.MethodPost, "/v1/dirs/rename", map[string]string{"from": from, "to": to}, nil)
+}
+
+func (c *Client) ListDir(path string) (map[string]any, error) {
+	out := map[string]any{}
+	if err := c.do(http.MethodGet, "/v1/dirs?path="+url.QueryEscape(path), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // Capability asks the gateway for a fresh chunk capability. The access token stays on this client.
 func (c *Client) Capability(fileID, fileName, op string) (string, error) {
 	var out struct {

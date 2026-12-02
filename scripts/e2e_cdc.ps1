@@ -130,7 +130,7 @@ Invoke-Client @("list")
 
 if (-not $SkipCorrupt) {
   Write-Step "Corrupt one replica on chunk_server_3 (best-effort)"
-  docker exec chunk_server_container_3 sh -c 'f=$(find /chunk_server_3/data -name "*.chunk" 2>/dev/null | head -n 1); if [ -n "$f" ]; then dd if=/dev/urandom of="$f" bs=1 count=64 conv=notrunc 2>/dev/null; echo corrupted "$f"; else echo "no chunk file found"; fi'
+  docker exec chunk_server_container_3 sh -c 'f=$(find /data/chunks -name "*.chunk" 2>/dev/null | head -n 1); if [ -n "$f" ]; then dd if=/dev/urandom of="$f" bs=1 count=64 conv=notrunc 2>/dev/null; echo corrupted "$f"; else echo "no chunk file found"; fi'
   Write-Step "Re-read after corruption (expect failover or still OK via replica)"
   Remove-Item -Force $readBack -ErrorAction SilentlyContinue
   Invoke-Client @("read", $remote, "/e2e/read.bin")
@@ -173,5 +173,46 @@ if (-not $SkipFailover) {
 Write-Step "Delete"
 Invoke-Client @("delete", $remote)
 
-Ok "Phase A e2e completed successfully"
+Write-Step "Assert disk reclaim after delete (chunk blobs gone)"
+Start-Sleep -Seconds 8
+$left = 0
+foreach ($c in @("chunk_server_container_1","chunk_server_container_2","chunk_server_container_3")) {
+  $out = docker exec $c sh -c 'find /data/chunks -name "*.chunk" 2>/dev/null | wc -l' 2>$null
+  if ($LASTEXITCODE -eq 0 -and $out) {
+    $n = 0
+    [void][int]::TryParse(($out | Select-Object -Last 1).ToString().Trim(), [ref]$n)
+    $left += $n
+  }
+}
+if ($left -gt 0) {
+  Fail "expected 0 chunk files after delete, found $left"
+}
+Ok "disk reclaim verified (0 .chunk files)"
+
+Write-Step "Dedup shared-hash safety (two identical files; delete one)"
+$dupA = "/data/e2e/dedup-a-$(Get-Date -Format 'yyyyMMddHHmmss').bin"
+$dupB = "/data/e2e/dedup-b-$(Get-Date -Format 'yyyyMMddHHmmss').bin"
+# Same bytes => same CDC hashes so placement is shared.
+Invoke-Client @("write", "/e2e/src.bin", $dupA)
+Invoke-Client @("write", "/e2e/src.bin", $dupB)
+Invoke-Client @("delete", $dupA)
+Start-Sleep -Seconds 5
+$afterOne = 0
+foreach ($c in @("chunk_server_container_1","chunk_server_container_2","chunk_server_container_3")) {
+  $out = docker exec $c sh -c 'find /data/chunks -name "*.chunk" 2>/dev/null | wc -l' 2>$null
+  if ($LASTEXITCODE -eq 0 -and $out) {
+    $n = 0
+    [void][int]::TryParse(($out | Select-Object -Last 1).ToString().Trim(), [ref]$n)
+    $afterOne += $n
+  }
+}
+if ($afterOne -le 0) {
+  Fail "shared chunk disappeared after deleting one of two identical files"
+}
+Invoke-Client @("read", $dupB, "/e2e/read-dedup.bin")
+if (-not (Test-Path (Join-Path $work "read-dedup.bin"))) { Fail "surviving dedup file unreadable" }
+Invoke-Client @("delete", $dupB)
+Ok "dedup refcount: shared chunk survived first delete"
+
+Ok "Phase F e2e completed successfully"
 Write-Host "Work dir: $work"

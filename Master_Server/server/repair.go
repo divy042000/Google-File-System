@@ -146,7 +146,11 @@ func (ms *MasterServer) repairUnderReplicated(ctx context.Context) error {
 				log.Printf("⚠️ repair SendChunk %s to %s failed: %v", chunkID, target, err)
 				continue
 			}
+			if err := ms.applyRepairPlacement(ctx, meta, packet, target); err != nil {
+				log.Printf("⚠️ repair metadata update for %s failed: %v", chunkID, err)
+			}
 			repaired++
+			metricRepairSuccess.Add(1)
 			log.Printf("✅ repaired chunk %s: re-replicated %s -> %s (%d bytes)", chunkID, source, target, len(data))
 		}
 	}
@@ -239,4 +243,46 @@ func missingAddresses(expected, have []string) []string {
 		missing = append(missing, a)
 	}
 	return missing
+}
+
+// applyRepairPlacement updates file_metadata so clients see the restored replica.
+func (ms *MasterServer) applyRepairPlacement(ctx context.Context, meta FileMetadata, packet ChunkPacket, target string) error {
+	updated := false
+	for i := range meta.ChunkAssignments {
+		p := &meta.ChunkAssignments[i]
+		if p.ChunkHash != packet.ChunkHash || p.ChunkIndex != packet.ChunkIndex {
+			continue
+		}
+		if p.LeaderAddress == "" {
+			p.LeaderAddress = target
+			updated = true
+		} else if p.LeaderAddress != target {
+			found := false
+			for _, r := range p.ReplicaAddresses {
+				if r == target {
+					found = true
+					break
+				}
+			}
+			if !found {
+				p.ReplicaAddresses = append(p.ReplicaAddresses, target)
+				updated = true
+			}
+		}
+		break
+	}
+	if !updated {
+		return nil
+	}
+	_, err := ms.db.Collection("file_metadata").ReplaceOne(ctx, bson.M{"_id": meta.ID}, meta)
+	if err != nil {
+		return err
+	}
+	ms.dataManager.fileMetadata.Lock()
+	ms.dataManager.fileMetadata.m[meta.ID] = meta
+	ms.dataManager.fileMetadata.Unlock()
+	if ms.dedup != nil {
+		ms.dedup.IndexMetadata(meta)
+	}
+	return ms.appendEvent(ctx, EventFileRegistered, meta)
 }

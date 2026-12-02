@@ -130,6 +130,9 @@ func (ms *MasterServer) processAppendFileJob(req *pb.AppendFileRequest) (*pb.App
 	if ms.dedup != nil {
 		ms.dedup.IndexMetadata(updated)
 	}
+	if err := ms.addChunkRefsForPackets(ctx, placed.packets); err != nil {
+		log.Printf("⚠️ failed to bump chunk refs on append: %v", err)
+	}
 	ms.dataManager.clientFileMap.Lock()
 	ms.dataManager.clientFileMap.m[fmt.Sprintf("%s_%s", req.ClientId, req.FileName)] = existing.ID
 	ms.dataManager.clientFileMap.Unlock()

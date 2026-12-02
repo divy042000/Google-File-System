@@ -16,6 +16,7 @@ import (
 const (
 	chunkServiceDownloadFullMethod = "/proto.ChunkService/DownloadChunk"
 	chunkServiceSendFullMethod     = "/proto.ChunkService/SendChunk"
+	chunkServiceDeleteFullMethod   = "/proto.ChunkService/DeleteChunk"
 	chunkRPCMaxMsgSize             = 64 * 1024 * 1024
 )
 
@@ -67,6 +68,19 @@ func init() {
 					rpcField("success", 1, tBool, opt),
 					rpcField("message", 2, tStr, opt),
 					rpcField("chunk_hash", 3, tStr, opt),
+				},
+			},
+			{
+				Name: spPtr("DeleteChunkRequest"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					rpcField("chunk_id", 1, tStr, opt),
+				},
+			},
+			{
+				Name: spPtr("DeleteChunkResponse"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					rpcField("success", 1, tBool, opt),
+					rpcField("message", 2, tStr, opt),
 				},
 			},
 		},
@@ -198,6 +212,27 @@ func sendChunkToServer(ctx context.Context, addr, fileID, chunkHash string, chun
 	}
 	if !getChunkBool(out, "success") {
 		return fmt.Errorf("send failed: %s", getChunkStr(out, "message"))
+	}
+	return nil
+}
+
+// deleteChunkOnServer calls ChunkService.DeleteChunk on a chunk server (not MasterService).
+func deleteChunkOnServer(ctx context.Context, addr, chunkID string) error {
+	conn, err := dialChunkServer(addr)
+	if err != nil {
+		return fmt.Errorf("dial %s: %w", addr, err)
+	}
+	defer conn.Close()
+
+	req := chunkMsg("DeleteChunkRequest")
+	setChunkStr(req, "chunk_id", chunkID)
+	out := chunkMsg("DeleteChunkResponse")
+	callCtx := serviceTokenContext(ctx)
+	if err := conn.Invoke(callCtx, chunkServiceDeleteFullMethod, req, out); err != nil {
+		return err
+	}
+	if !getChunkBool(out, "success") {
+		return fmt.Errorf("delete failed: %s", getChunkStr(out, "message"))
 	}
 	return nil
 }

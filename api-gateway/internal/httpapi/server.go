@@ -24,6 +24,8 @@ type Server struct {
 	HTTP          *http.Client
 	// Quota limits authenticated requests per subject. Nil disables limiting.
 	Quota *quota.Limiter
+	// Storage enforces per-subject byte caps. Nil or zero limit disables.
+	Storage *quota.StorageTracker
 }
 
 func (s *Server) Handler() http.Handler {
@@ -34,14 +36,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if s.Master == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready", "reason": "no_master"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.Handle("GET /admin", adminHandler())
 	mux.Handle("GET /admin/", adminHandler())
+	mux.HandleFunc("GET /v1/admin/cluster", s.adminCluster)
 	mux.HandleFunc("POST /v1/files/append", s.appendFile)
 	mux.HandleFunc("POST /v1/files", s.createFile)
 	mux.HandleFunc("GET /v1/files", s.getFile)
 	mux.HandleFunc("DELETE /v1/files", s.deleteFile)
 	mux.HandleFunc("POST /v1/capabilities", s.renewCapability)
 	return mux
+}
+
+func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	_, _ = w.Write([]byte("# HELP shardfs_gateway_up Gateway process is up.\n# TYPE shardfs_gateway_up gauge\nshardfs_gateway_up 1\n"))
 }
 
 func (s *Server) createFile(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +100,10 @@ func (s *Server) createFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "missing permission files:write")
 		return
 	}
+	if s.Storage != nil && !s.Storage.Allow(claims.Subject, body.TotalSize) {
+		writeErr(w, http.StatusInsufficientStorage, "storage quota exceeded")
+		return
+	}
 	rec, err := s.Master.Register(r.Context(), master.RegisterInput{
 		FileName:        body.FileName,
 		FileFormat:      body.FileFormat,
@@ -105,6 +125,9 @@ func (s *Server) createFile(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
+	}
+	if s.Storage != nil {
+		s.Storage.Add(claims.Subject, body.TotalSize)
 	}
 	recorded = true
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -240,6 +263,10 @@ func (s *Server) appendFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "missing permission files:write")
 		return
 	}
+	if s.Storage != nil && !s.Storage.Allow(claims.Subject, body.TotalSize) {
+		writeErr(w, http.StatusInsufficientStorage, "storage quota exceeded")
+		return
+	}
 	if s.Master == nil {
 		writeErr(w, http.StatusBadGateway, "master unavailable")
 		return
@@ -261,6 +288,9 @@ func (s *Server) appendFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	if s.Storage != nil {
+		s.Storage.Add(claims.Subject, body.TotalSize)
+	}
 	recorded = true
 	writeJSON(w, http.StatusOK, map[string]any{
 		"file_id":           rec.FileID,
@@ -281,12 +311,46 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	recorded := false
 	defer func() { s.record(claims.Subject, "file.delete", name, recorded) }()
+	var releaseBytes int64
+	if s.Storage != nil && s.Master != nil {
+		if meta, err := s.Master.Metadata(r.Context(), name, claims.Subject); err == nil {
+			releaseBytes = meta.TotalSize
+		}
+	}
 	if err := s.Master.Delete(r.Context(), name, claims.Subject); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	if s.Storage != nil && releaseBytes > 0 {
+		s.Storage.Release(claims.Subject, releaseBytes)
+	}
 	recorded = true
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "file_name": name})
+}
+
+func (s *Server) adminCluster(w http.ResponseWriter, r *http.Request) {
+	claims, ok := s.authorize(w, bearer(r), "files:read", "")
+	if !ok {
+		return
+	}
+	used, limit := int64(0), int64(0)
+	if s.Storage != nil {
+		used, limit = s.Storage.Usage(claims.Subject)
+	}
+	fileCount := 0
+	if s.Master != nil {
+		if recs, err := s.Master.List(r.Context(), claims.Subject); err == nil {
+			fileCount = len(recs)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gateway":     "ok",
+		"subject":     claims.Subject,
+		"file_count":  fileCount,
+		"bytes_used":  used,
+		"bytes_limit": limit,
+		"master":      s.Master != nil,
+	})
 }
 
 func (s *Server) renewCapability(w http.ResponseWriter, r *http.Request) {

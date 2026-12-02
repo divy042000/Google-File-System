@@ -1,0 +1,21 @@
+# Local single-node chunkserver (prefer root docker-compose.yml for full stack).
+services:
+  chunkserver:
+    build:
+      context: .
+      dockerfile: dockerfile
+    ports:
+      - "50051:50051"
+      - "8088:8088"
+    environment:
+      - SERVER_ID=chunk_server_1
+      - STORAGE_PATH=/data/chunks
+      - CHUNK_SERVER_ADDRESS=chunkserver:50051
+      - MASTER_ADDRESS=master_server_container:50052
+      - MASTER_SEEDS=master_server_container:50052,master_standby_container:50052
+      - HEALTH_ADDR=:8088
+    volumes:
+      - chunk_data:/data/chunks
+
+volumes:
+  chunk_data:

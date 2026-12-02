@@ -1,32 +1,35 @@
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
-  name: chunk-server-1
+  name: chunk-server
   namespace: shardfs
 spec:
-  replicas: 1
+  serviceName: chunk-server
+  replicas: 3
   selector:
     matchLabels:
-      app: chunk-server-1
+      app: chunk-server
   template:
     metadata:
       labels:
-        app: chunk-server-1
+        app: chunk-server
     spec:
       containers:
         - name: chunk-server
-          image: shardfs/chunk-server-1:latest
+          image: shardfs/chunkserver:latest
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 50051
             - containerPort: 8088
           env:
             - name: SERVER_ID
-              value: chunk_server_1
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             - name: STORAGE_PATH
-              value: /data
-            - name: CHUNK_SERVER_ADDRESS
-              value: chunk-server-1:50051
+              value: /data/chunks
+            - name: CHUNK_ADDR_SUFFIX
+              value: chunk-server.shardfs.svc.cluster.local:50051
             - name: HEALTH_ADDR
               value: ":8088"
             - name: MASTER_ADDRESS
@@ -54,183 +57,49 @@ spec:
                 secretKeyRef:
                   name: shardfs-secrets
                   key: SERVICE_CLIENT_SECRET
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 1Gi
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8088
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8088
+            initialDelaySeconds: 15
+            periodSeconds: 20
           volumeMounts:
             - name: data
-              mountPath: /data
-      volumes:
-        - name: data
-          emptyDir: {}
+              mountPath: /data/chunks
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: chunk-server-1
+  name: chunk-server
   namespace: shardfs
 spec:
+  clusterIP: None
   selector:
-    app: chunk-server-1
+    app: chunk-server
   ports:
     - name: grpc
       port: 50051
       targetPort: 50051
-    - name: health
-      port: 8088
-      targetPort: 8088
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: chunk-server-2
-  namespace: shardfs
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: chunk-server-2
-  template:
-    metadata:
-      labels:
-        app: chunk-server-2
-    spec:
-      containers:
-        - name: chunk-server
-          image: shardfs/chunk-server-2:latest
-          imagePullPolicy: IfNotPresent
-          ports:
-            - containerPort: 50053
-            - containerPort: 8088
-          env:
-            - name: SERVER_ID
-              value: chunk_server_2
-            - name: STORAGE_PATH
-              value: /data
-            - name: CHUNK_SERVER_ADDRESS
-              value: chunk-server-2:50053
-            - name: HEALTH_ADDR
-              value: ":8088"
-            - name: MASTER_ADDRESS
-              valueFrom:
-                configMapKeyRef:
-                  name: shardfs-config
-                  key: MASTER_ADDRESS
-            - name: MASTER_SEEDS
-              valueFrom:
-                configMapKeyRef:
-                  name: shardfs-config
-                  key: MASTER_SEEDS
-            - name: AUTH_URL
-              valueFrom:
-                configMapKeyRef:
-                  name: shardfs-config
-                  key: AUTH_URL
-            - name: AUTH_JWKS_URL
-              valueFrom:
-                configMapKeyRef:
-                  name: shardfs-config
-                  key: AUTH_JWKS_URL
-            - name: SERVICE_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: shardfs-secrets
-                  key: SERVICE_CLIENT_SECRET
-          volumeMounts:
-            - name: data
-              mountPath: /data
-      volumes:
-        - name: data
-          emptyDir: {}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: chunk-server-2
-  namespace: shardfs
-spec:
-  selector:
-    app: chunk-server-2
-  ports:
-    - name: grpc
-      port: 50053
-      targetPort: 50053
-    - name: health
-      port: 8088
-      targetPort: 8088
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: chunk-server-3
-  namespace: shardfs
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: chunk-server-3
-  template:
-    metadata:
-      labels:
-        app: chunk-server-3
-    spec:
-      containers:
-        - name: chunk-server
-          image: shardfs/chunk-server-3:latest
-          imagePullPolicy: IfNotPresent
-          ports:
-            - containerPort: 50054
-            - containerPort: 8088
-          env:
-            - name: SERVER_ID
-              value: chunk_server_3
-            - name: STORAGE_PATH
-              value: /data
-            - name: CHUNK_SERVER_ADDRESS
-              value: chunk-server-3:50054
-            - name: HEALTH_ADDR
-              value: ":8088"
-            - name: MASTER_ADDRESS
-              valueFrom:
-                configMapKeyRef:
-                  name: shardfs-config
-                  key: MASTER_ADDRESS
-            - name: MASTER_SEEDS
-              valueFrom:
-                configMapKeyRef:
-                  name: shardfs-config
-                  key: MASTER_SEEDS
-            - name: AUTH_URL
-              valueFrom:
-                configMapKeyRef:
-                  name: shardfs-config
-                  key: AUTH_URL
-            - name: AUTH_JWKS_URL
-              valueFrom:
-                configMapKeyRef:
-                  name: shardfs-config
-                  key: AUTH_JWKS_URL
-            - name: SERVICE_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: shardfs-secrets
-                  key: SERVICE_CLIENT_SECRET
-          volumeMounts:
-            - name: data
-              mountPath: /data
-      volumes:
-        - name: data
-          emptyDir: {}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: chunk-server-3
-  namespace: shardfs
-spec:
-  selector:
-    app: chunk-server-3
-  ports:
-    - name: grpc
-      port: 50054
-      targetPort: 50054
     - name: health
       port: 8088
       targetPort: 8088

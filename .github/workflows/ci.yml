@@ -17,9 +17,7 @@ jobs:
           - dir: gfs-client
           - dir: Master_Server
             packages: ./server
-          - dir: Chunk_Servers/chunk_server_1
-          - dir: Chunk_Servers/chunk_server_2
-          - dir: Chunk_Servers/chunk_server_3
+          - dir: Chunk_Servers/chunkserver
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -28,6 +26,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.22.x"
+      - name: Vet
+        run: |
+          if [ -n "${{ matrix.packages }}" ]; then
+            go vet ${{ matrix.packages }}
+          else
+            go vet ./...
+          fi
       - name: Test
         run: |
           if [ -n "${{ matrix.packages }}" ]; then
@@ -35,3 +40,28 @@ jobs:
           else
             go test ./... -count=1
           fi
+
+  compose-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate docker compose
+        run: docker compose -f docker-compose.yml config -q
+
+  k8s-dry-run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: kubectl dry-run manifests
+        run: |
+          curl -fsSL -o kubectl "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+          chmod +x kubectl
+          ./kubectl apply --dry-run=client -f deploy/k8s/namespace.yaml
+          ./kubectl apply --dry-run=client -f deploy/k8s/configmap.yaml
+          ./kubectl apply --dry-run=client -f deploy/k8s/secrets.example.yaml
+          ./kubectl apply --dry-run=client -f deploy/k8s/mongo.yaml
+          ./kubectl apply --dry-run=client -f deploy/k8s/auth.yaml
+          ./kubectl apply --dry-run=client -f deploy/k8s/master.yaml
+          ./kubectl apply --dry-run=client -f deploy/k8s/master-standby.yaml
+          ./kubectl apply --dry-run=client -f deploy/k8s/gateway.yaml
+          ./kubectl apply --dry-run=client -f deploy/k8s/chunk-servers.yaml

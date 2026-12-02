@@ -1,3 +1,14 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: master-data
+  namespace: shardfs
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,12 +30,15 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 50052
+            - containerPort: 8082
           env:
             - name: LISTEN_ADDR
               valueFrom:
                 configMapKeyRef:
                   name: shardfs-config
                   key: LISTEN_ADDR_MASTER
+            - name: HEALTH_ADDR
+              value: ":8082"
             - name: MONGO_URI
               valueFrom:
                 configMapKeyRef:
@@ -61,12 +75,31 @@ spec:
                 secretKeyRef:
                   name: shardfs-secrets
                   key: SERVICE_CLIENT_SECRET
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8082
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8082
+            initialDelaySeconds: 15
+            periodSeconds: 20
           volumeMounts:
             - name: data
               mountPath: /data
       volumes:
         - name: data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: master-data
 ---
 apiVersion: v1
 kind: Service
@@ -80,3 +113,6 @@ spec:
     - name: grpc
       port: 50052
       targetPort: 50052
+    - name: health
+      port: 8082
+      targetPort: 8082

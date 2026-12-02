@@ -45,6 +45,16 @@ func (d *DedupIndex) Remember(hash string, loc ChunkLocations) {
 	d.byHash[hash] = copyLocations(loc)
 }
 
+// Forget removes a hash from the in-memory placement index.
+func (d *DedupIndex) Forget(hash string) {
+	if d == nil || hash == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.byHash, hash)
+}
+
 // IndexPacket records one chunk assignment by its content hash.
 func (d *DedupIndex) IndexPacket(p ChunkPacket) {
 	if p.ChunkHash == "" || p.LeaderAddress == "" {

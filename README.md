@@ -15,7 +15,7 @@ gfs-client ──login──► auth-server (:8081)
 | **auth-server** | Users, RBAC, signs access/capability/service JWTs; publishes JWKS |
 | **api-gateway** | Verifies JWTs via cached JWKS, enforces RBAC, talks to master |
 | **Master** | Namespace, placement, heartbeats; primary + hot standby (Mongo lease + event log) |
-| **Chunk servers** | Store CDC chunks; leader write + chain replicate |
+| **Chunk servers** | Single `chunkserver` module; three replicas store CDC chunks with chain replication |
 | **gfs-client** | Session CLI: login / write / read / append / list / delete |
 
 ## Quick start
@@ -63,7 +63,9 @@ See [`.env.example`](.env.example). Highlights:
 - `MASTER_SEEDS` — comma-separated masters for primary discovery
 - `LEASE_TTL_SEC` — master lease TTL (default 4)
 - `QUOTA_RPS` / `QUOTA_BURST` — gateway per-user rate limit
+- `STORAGE_QUOTA_BYTES` — gateway per-user storage cap (`0` disables)
 - `AUTH_URL` / `GATEWAY_URL` — client control plane
+- Master reclaim: `DELETE_RETRY_INTERVAL_SEC`, `ORPHAN_GC_INTERVAL_SEC`, `ORPHAN_GC_GRACE_SEC`
 
 ## Development
 
@@ -73,11 +75,14 @@ cd auth-server; go test ./...
 cd ../api-gateway; go test ./...
 cd ../gfs-client; go test ./...
 cd ../Master_Server; go test ./server -count=1
+cd ../Chunk_Servers/chunkserver; go test ./... -count=1
 ```
 
-CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+Health: `/healthz`, readiness `/readyz`, Prometheus text `/metrics` on master (`HEALTH_ADDR`), gateway, and chunk servers.
 
-Kubernetes sketches: [`deploy/k8s/`](deploy/k8s/).
+CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (unit + `go vet` + compose config + k8s dry-run).
+
+Kubernetes: [`deploy/k8s/`](deploy/k8s/) (PVCs, probes, StatefulSet chunk servers).
 
 ## Notes
 

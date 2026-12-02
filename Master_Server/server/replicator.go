@@ -132,6 +132,9 @@ func (ms *MasterServer) tryPromote() bool {
 	}
 	ms.setRole(RolePrimary)
 	ms.primaryAddr = ms.advertiseAddr
+	if err := ms.rebuildChunkRefsFromMetadata(context.Background()); err != nil {
+		log.Printf("⚠️ rebuild chunk refs after promote: %v", err)
+	}
 	log.Printf("👑 promoted to primary epoch=%d", epoch)
 	return true
 }

@@ -138,6 +138,14 @@
     </section>
 
     <section>
+      <h2>Cluster</h2>
+      <div class="row">
+        <button type="button" id="cluster-btn">Refresh cluster</button>
+      </div>
+      <div id="cluster-status" class="status"></div>
+    </section>
+
+    <section>
       <h2>Files</h2>
       <div class="row">
         <button type="button" id="files-btn">List files</button>
@@ -196,13 +204,46 @@
       const status = document.getElementById("health-status");
       setStatus(status, "Checking…");
       try {
-        const res = await fetch(gatewayBase() + "/healthz");
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          setStatus(status, "unhealthy: " + res.status, false);
+        const [hz, rz, mz] = await Promise.all([
+          fetch(gatewayBase() + "/healthz"),
+          fetch(gatewayBase() + "/readyz"),
+          fetch(gatewayBase() + "/metrics"),
+        ]);
+        const body = await hz.json().catch(() => ({}));
+        if (!hz.ok) {
+          setStatus(status, "unhealthy: " + hz.status, false);
           return;
         }
-        setStatus(status, "gateway " + (body.status || "ok"), true);
+        setStatus(status, "gateway " + (body.status || "ok") +
+          " | readyz=" + rz.status + " | metrics=" + mz.status, true);
+      } catch (err) {
+        setStatus(status, String(err), false);
+      }
+    });
+
+    document.getElementById("cluster-btn").addEventListener("click", async () => {
+      const status = document.getElementById("cluster-status");
+      const token = savedToken();
+      if (!token) {
+        setStatus(status, "Sign in first", false);
+        return;
+      }
+      setStatus(status, "Loading…");
+      try {
+        const res = await fetch(gatewayBase() + "/v1/admin/cluster", {
+          headers: { Authorization: "Bearer " + token },
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setStatus(status, body.error || ("cluster failed: " + res.status), false);
+          return;
+        }
+        setStatus(status,
+          "subject=" + body.subject +
+          " files=" + body.file_count +
+          " bytes_used=" + body.bytes_used +
+          " bytes_limit=" + body.bytes_limit +
+          " master=" + body.master, true);
       } catch (err) {
         setStatus(status, String(err), false);
       }

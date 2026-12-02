@@ -463,6 +463,17 @@ func NewMasterServer() (*MasterServer, error) {
 				}
 			}
 
+			pctx, pcancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if success {
+				_ = ms.clearPendingDelete(pctx, chunkID)
+			} else {
+				_ = ms.persistPendingDelete(pctx, ReplicaDeleteInfo{
+					ChunkID:      chunkID,
+					ReplicaAddrs: failedReplicas,
+				})
+			}
+			pcancel()
+
 			if job.Response != nil {
 				job.Response <- JobResult{
 					Success: success,
@@ -641,6 +652,13 @@ func NewMasterServer() (*MasterServer, error) {
 	go ms.runSnapshotLoop()
 	go ms.runStandbyLoop()
 	ms.StartRepairLoop()
+	ms.StartDeleteRetryLoop()
+	ms.StartOrphanGCLoop()
+	if ms.IsPrimary() {
+		if err := ms.rebuildChunkRefsFromMetadata(context.Background()); err != nil {
+			log.Printf("⚠️ rebuild chunk refs on start: %v", err)
+		}
+	}
 
 	log.Println("✅ MasterServer initialized")
 	return ms, nil
@@ -680,6 +698,16 @@ func (ms *MasterServer) startHealthHTTP() {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok","role":"` + ms.Role() + `"}`))
 	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if ms.db == nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"not_ready","reason":"no_db"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"ready","role":"` + ms.Role() + `"}`))
+	})
+	mux.HandleFunc("/metrics", ms.metricsHandler)
 	go func() {
 		log.Printf("master health listening on %s", addr)
 		if err := http.ListenAndServe(addr, mux); err != nil {
@@ -852,51 +880,52 @@ func (ms *MasterServer) enqueueChunkDeletes(metadata FileMetadata) {
 	if ms.workerPool == nil {
 		return
 	}
-	for index, assignment := range metadata.ChunkAssignments {
-		chunkID := fmt.Sprintf("%s_%d", assignment.ChunkHash, index)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for _, assignment := range metadata.ChunkAssignments {
+		chunkID := fmt.Sprintf("%s_%d", assignment.ChunkHash, assignment.ChunkIndex)
+		// Only physically delete when the last file reference to this hash drops.
+		remaining, err := ms.releaseChunkRef(ctx, assignment.ChunkHash)
+		if err != nil {
+			log.Printf("⚠️ [DeleteFileJob] releaseChunkRef %s: %v (deleting anyway)", assignment.ChunkHash, err)
+			remaining = 0
+		}
+		if remaining > 0 {
+			log.Printf("🔗 [DeleteFileJob] skip physical delete for %s (refs remaining=%d)", chunkID, remaining)
+			continue
+		}
+		if ms.dedup != nil {
+			ms.dedup.Forget(assignment.ChunkHash)
+		}
 		addrs := make([]string, 0, 1+len(assignment.ReplicaAddresses))
 		if assignment.LeaderAddress != "" {
 			addrs = append(addrs, assignment.LeaderAddress)
 		}
 		addrs = append(addrs, assignment.ReplicaAddresses...)
+		addrs = uniqueNonEmpty(addrs)
 		log.Printf("📨 [DeleteFileJob] Enqueue chunk delete %s on %v", chunkID, addrs)
+		info := ReplicaDeleteInfo{
+			ChunkID:      chunkID,
+			ReplicaAddrs: addrs,
+		}
 		ms.workerPool.SubmitJob(Job{
 			Type: DeleteReplicaJob,
-			Data: ReplicaDeleteInfo{
-				ChunkID:      chunkID,
-				ReplicaAddrs: addrs,
-			},
+			Data: info,
 		})
+		_ = ms.persistPendingDelete(ctx, info)
 	}
 }
 
 func sendChunkDeleteRequest(serverAddr, chunkID string) error {
 	log.Printf("🌐 Connecting to chunk server at %s for deletion of chunk '%s'", serverAddr, chunkID)
-
-	conn, err := grpc.Dial(serverAddr, grpc.WithInsecure(), grpc.WithBlock(), grpc.WithTimeout(3*time.Second))
-	if err != nil {
-		log.Printf("🚫 Failed to connect to chunk server %s: %v", serverAddr, err)
-		return fmt.Errorf("failed to connect to chunk server: %v", err)
-	}
-	defer conn.Close()
-
-	client := pb.NewMasterServiceClient(conn) // ✅ Use correct client
-
+	metricDeleteAttempts.Add(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ctx = serviceTokenContext(ctx)
-
-	log.Printf("📤 Sending DeleteChunk request for chunk ID '%s'", chunkID)
-	resp, err := client.DeleteChunk(ctx, &pb.DeleteChunkRequest{ChunkId: chunkID})
-	if err != nil {
-		log.Printf("❌ gRPC error while deleting chunk '%s': %v", chunkID, err)
+	if err := deleteChunkOnServer(ctx, serverAddr, chunkID); err != nil {
+		log.Printf("❌ delete chunk '%s' on %s: %v", chunkID, serverAddr, err)
 		return err
 	}
-	if !resp.Success {
-		log.Printf("⚠️ Chunk server responded with failure for chunk '%s': %s", chunkID, resp.Message)
-		return fmt.Errorf("server returned failure: %s", resp.Message)
-	}
-
+	metricDeleteSuccess.Add(1)
 	log.Printf("✅ Successfully deleted chunk '%s' on server %s", chunkID, serverAddr)
 	return nil
 }
@@ -1106,6 +1135,9 @@ func (ms *MasterServer) processRegisterFileJob(req *pb.RegisterFileRequest) (*pb
 	ms.dataManager.fileMetadata.Unlock()
 	if ms.dedup != nil {
 		ms.dedup.IndexMetadata(fileMetadata)
+	}
+	if err := ms.addChunkRefsForMetadata(ctx, fileMetadata); err != nil {
+		log.Printf("⚠️ failed to bump chunk refs for %s: %v", fileID, err)
 	}
 	ms.appendEvent(ctx, EventFileRegistered, fileMetadata)
 

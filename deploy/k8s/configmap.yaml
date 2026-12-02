@@ -19,4 +19,5 @@ data:
   KEY_PATH: "/data/signing-key.json"
   QUOTA_RPS: "20"
   QUOTA_BURST: "40"
+  STORAGE_QUOTA_BYTES: "0"
   MAX_LAG: "50"

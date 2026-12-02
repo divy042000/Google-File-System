@@ -40,6 +40,9 @@ services:
       SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
       LEASE_TTL_SEC: ${LEASE_TTL_SEC:-4}
       REPAIR_INTERVAL_SEC: ${REPAIR_INTERVAL_SEC:-300}
+      DELETE_RETRY_INTERVAL_SEC: ${DELETE_RETRY_INTERVAL_SEC:-60}
+      ORPHAN_GC_INTERVAL_SEC: ${ORPHAN_GC_INTERVAL_SEC:-300}
+      ORPHAN_GC_GRACE_SEC: ${ORPHAN_GC_GRACE_SEC:-600}
 
   master-standby:
     build:
@@ -119,10 +122,11 @@ services:
       SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
       QUOTA_RPS: ${QUOTA_RPS:-20}
       QUOTA_BURST: ${QUOTA_BURST:-40}
+      STORAGE_QUOTA_BYTES: ${STORAGE_QUOTA_BYTES:-0}
 
   chunk-server-1:
     build:
-      context: ./Chunk_Servers/chunk_server_1
+      context: ./Chunk_Servers/chunkserver
       dockerfile: dockerfile
     container_name: chunk_server_container_1
     ports:
@@ -131,13 +135,13 @@ services:
     networks:
       - shared_file_network
     volumes:
-      - chunk_data_1:/chunk_server_1/data
+      - chunk_data_1:/data/chunks
     depends_on:
       - master-server
       - auth-server
     environment:
       SERVER_ID: chunk_server_1
-      STORAGE_PATH: /chunk_server_1/data
+      STORAGE_PATH: /data/chunks
       CHUNK_SERVER_ADDRESS: chunk_server_container_1:50051
       MASTER_ADDRESS: master_server_container:50052
       MASTER_SEEDS: master_server_container:50052,master_standby_container:50052
@@ -148,7 +152,7 @@ services:
 
   chunk-server-2:
     build:
-      context: ./Chunk_Servers/chunk_server_2
+      context: ./Chunk_Servers/chunkserver
       dockerfile: dockerfile
     container_name: chunk_server_container_2
     ports:
@@ -157,13 +161,13 @@ services:
     networks:
       - shared_file_network
     volumes:
-      - chunk_data_2:/chunk_server_2/data
+      - chunk_data_2:/data/chunks
     depends_on:
       - master-server
       - auth-server
     environment:
       SERVER_ID: chunk_server_2
-      STORAGE_PATH: /chunk_server_2/data
+      STORAGE_PATH: /data/chunks
       CHUNK_SERVER_ADDRESS: chunk_server_container_2:50053
       MASTER_ADDRESS: master_server_container:50052
       MASTER_SEEDS: master_server_container:50052,master_standby_container:50052
@@ -174,7 +178,7 @@ services:
 
   chunk-server-3:
     build:
-      context: ./Chunk_Servers/chunk_server_3
+      context: ./Chunk_Servers/chunkserver
       dockerfile: dockerfile
     container_name: chunk_server_container_3
     ports:
@@ -183,13 +187,13 @@ services:
     networks:
       - shared_file_network
     volumes:
-      - chunk_data_3:/chunk_server_3/data
+      - chunk_data_3:/data/chunks
     depends_on:
       - master-server
       - auth-server
     environment:
       SERVER_ID: chunk_server_3
-      STORAGE_PATH: /chunk_server_3/data
+      STORAGE_PATH: /data/chunks
       CHUNK_SERVER_ADDRESS: chunk_server_container_3:50054
       MASTER_ADDRESS: master_server_container:50052
       MASTER_SEEDS: master_server_container:50052,master_standby_container:50052

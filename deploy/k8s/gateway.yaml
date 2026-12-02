@@ -19,6 +19,24 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
           env:
             - name: LISTEN_ADDR
               valueFrom:
@@ -60,6 +78,11 @@ spec:
                 configMapKeyRef:
                   name: shardfs-config
                   key: QUOTA_BURST
+            - name: STORAGE_QUOTA_BYTES
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: STORAGE_QUOTA_BYTES
 ---
 apiVersion: v1
 kind: Service

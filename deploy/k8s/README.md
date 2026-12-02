@@ -1,6 +1,6 @@
 # ShardFS on Kubernetes
 
-Sketches for a single-namespace demo cluster. Prefer Docker Compose for local work.
+Demo manifests with PersistentVolumeClaims, readiness/liveness probes, and resource requests.
 
 ```bash
 kubectl apply -f namespace.yaml
@@ -15,7 +15,8 @@ kubectl apply -f gateway.yaml
 kubectl apply -f chunk-servers.yaml
 ```
 
-Images are expected to be built and loaded into the cluster (`kind load` / registry).
-Env var names match the Compose stack (`MASTER_SEEDS`, `AUTH_JWKS_URL`, `SERVICE_CLIENT_SECRET`, etc.).
+Build and load images (`shardfs/master-server`, `shardfs/auth-server`, `shardfs/api-gateway`, `shardfs/chunkserver`) into the cluster (`kind load` / registry).
 
-Chunk gRPC ports: `50051` / `50053` / `50054`. Optional `HEALTH_ADDR=:8088` serves `GET /healthz`.
+Chunk servers use a 3-replica StatefulSet with per-pod PVCs. Set `CHUNK_ADDR_SUFFIX` so each pod advertises `$(SERVER_ID).chunk-server.shardfs.svc.cluster.local:50051`.
+
+Prefer Docker Compose for local work.

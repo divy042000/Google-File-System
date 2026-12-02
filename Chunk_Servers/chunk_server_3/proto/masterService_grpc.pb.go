@@ -31,6 +31,7 @@ type MasterServiceClient interface {
 	RegisterChunkServer(ctx context.Context, in *RegisterChunkServerRequest, opts ...grpc.CallOption) (*RegisterChunkServerResponse, error)
 	DeleteChunk(ctx context.Context, in *DeleteChunkRequest, opts ...grpc.CallOption) (*DeleteChunkResponse, error)
 	GetMasterInfo(ctx context.Context, in *GetMasterInfoRequest, opts ...grpc.CallOption) (*GetMasterInfoResponse, error)
+	ReportChunk(ctx context.Context, in *ChunkReport, opts ...grpc.CallOption) (*ChunkResponse, error)
 }
 
 type masterServiceClient struct {

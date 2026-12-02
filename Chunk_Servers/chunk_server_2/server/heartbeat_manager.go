@@ -88,9 +88,32 @@ func isNotPrimary(err error) bool {
 	return strings.Contains(st.Message(), "not primary")
 }
 
-// afterNotPrimary discovers once and retries the failed call once.
+// isRetriableMasterError triggers rediscover+retry on not-primary and transient transport failures.
+func isRetriableMasterError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isNotPrimary(err) {
+		return true
+	}
+	st, ok := status.FromError(err)
+	if ok {
+		switch st.Code() {
+		case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "transport is closing") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "unavailable")
+}
+
+// afterNotPrimary discovers once and retries the failed call once for retriable master errors.
 func afterNotPrimary(err error, discover func() error, retry func() error) error {
-	if !isNotPrimary(err) {
+	if !isRetriableMasterError(err) {
 		return err
 	}
 	if discover != nil {
@@ -214,10 +237,12 @@ func (hm *HeartbeatManager) sendHeartbeat() {
 	}
 	_, err = hm.client.SendHeartbeat(context.Background(), req)
 	rediscovered := false
-	if isNotPrimary(err) {
+	if isRetriableMasterError(err) {
 		log.Printf("⚠️ Heartbeat failed: %v", err)
-		if redirect := pb.PrimaryAddrFromError(err); redirect != "" {
-			hm.masterAddress = redirect
+		if isNotPrimary(err) {
+			if redirect := pb.PrimaryAddrFromError(err); redirect != "" {
+				hm.masterAddress = redirect
+			}
 		}
 		err = afterNotPrimary(err, func() error {
 			rediscovered = true

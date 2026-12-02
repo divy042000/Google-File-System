@@ -56,10 +56,11 @@ type AccessClaims struct {
 
 type CapabilityClaims struct {
 	jwt.RegisteredClaims
-	FileID   string `json:"file_id"`
-	FileName string `json:"file_name"`
-	Op       string `json:"op"`
-	Typ      string `json:"typ"`
+	FileID      string   `json:"file_id"`
+	FileName    string   `json:"file_name"`
+	Op          string   `json:"op"`
+	ChunkHashes []string `json:"chunk_hashes,omitempty"`
+	Typ         string   `json:"typ"`
 }
 
 type ServiceClaims struct {
@@ -231,7 +232,12 @@ func (k *Key) SignAccess(userID, username string, grants []rbac.Grant) (string, 
 	return k.sign(claims)
 }
 
-func (k *Key) SignCapability(userID, fileID, fileName, op string) (string, error) {
+func (k *Key) SignCapability(userID, fileID, fileName, op string, chunkHashes ...string) (string, error) {
+	return k.SignCapabilityWithChunks(userID, fileID, fileName, op, chunkHashes)
+}
+
+// SignCapabilityWithChunks mints a capability optionally bound to chunk content hashes.
+func (k *Key) SignCapabilityWithChunks(userID, fileID, fileName, op string, chunkHashes []string) (string, error) {
 	now := time.Now()
 	claims := CapabilityClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -240,10 +246,11 @@ func (k *Key) SignCapability(userID, fileID, fileName, op string) (string, error
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(CapabilityTTL)),
 		},
-		FileID:   fileID,
-		FileName: fileName,
-		Op:       op,
-		Typ:      TypeCapability,
+		FileID:      fileID,
+		FileName:    fileName,
+		Op:          op,
+		ChunkHashes: unique(chunkHashes),
+		Typ:         TypeCapability,
 	}
 	return k.sign(claims)
 }

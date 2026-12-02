@@ -21,6 +21,7 @@ services:
       - MASTER_ADVERTISE_ADDR=master_server_container:50052
       - LISTEN_ADDR=:50052
       - MASTER_SEEDS=master_server_container:50052,master_standby_container:50052
+      - LEASE_TTL_SEC=4
       - AUTH_URL=http://auth:8081
       - AUTH_JWKS_URL=http://auth:8081/.well-known/jwks.json
       - SERVICE_CLIENT_SECRET=${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
@@ -38,11 +39,12 @@ services:
       - master_standby_data:/data
     command: ["./masterserver"]
     depends_on:
+      # Shared primary mongo for standby materialization (MONGO_URI + EVENT_MONGO_URI).
       - mongodb
-      - mongodb-standby
       - master-server
     environment:
-      - MONGO_URI=mongodb://mongodb-standby:27017/gfs_db
+      # Same DB as primary so standby materializes from shared metadata.
+      - MONGO_URI=mongodb://mongodb:27017/gfs_db
       - EVENT_MONGO_URI=mongodb://mongodb:27017/gfs_db
       - MASTER_ROLE=standby
       - MASTER_NODE_ID=master-2
@@ -54,6 +56,7 @@ services:
       - AUTH_JWKS_URL=http://auth:8081/.well-known/jwks.json
       - SERVICE_CLIENT_SECRET=${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
       - MAX_LAG=50
+      - LEASE_TTL_SEC=4
 
   mongodb:
     image: mongo:7.0
@@ -67,6 +70,8 @@ services:
     environment:
       - MONGO_INITDB_DATABASE=gfs_db
 
+  # Unused by HA materialization: standby shares primary mongo via MONGO_URI.
+  # Kept for optional local experiments; not required for master-standby.
   mongodb-standby:
     image: mongo:7.0
     container_name: master_standby_mongodb_1
@@ -78,6 +83,8 @@ services:
       - mongo_standby_data:/data/db
     environment:
       - MONGO_INITDB_DATABASE=gfs_db
+    profiles:
+      - unused-standby-mongo
 
 volumes:
   master_data:

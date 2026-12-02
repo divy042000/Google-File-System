@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +43,8 @@ type MasterServer struct {
 	eventLog        *EventLog
 	lease           *LeaseManager
 	snapshotCol     *mongo.Collection
+	// dedup reuses leader+replica placement for identical chunk hashes across files.
+	dedup *DedupIndex
 }
 
 type SafeMap struct {
@@ -166,6 +170,7 @@ func NewMasterServer() (*MasterServer, error) {
 		advertiseAddr:   envOr("MASTER_ADVERTISE_ADDR", "master_server_container:50052"),
 		listenAddr:      envOr("LISTEN_ADDR", ":50052"),
 		primaryAddr:     envOr("PRIMARY_ADDR", "master_server_container:50052"),
+		dedup:           NewDedupIndex(),
 	}
 	role := strings.ToLower(envOr("MASTER_ROLE", RolePrimary))
 	if role != RoleStandby {
@@ -222,7 +227,14 @@ func NewMasterServer() (*MasterServer, error) {
 	if err := ms.eventLog.LoadHead(ctx); err != nil {
 		log.Printf("⚠️ load event log head: %v", err)
 	}
-	ms.lease = NewLeaseManager(eventDB.Collection("master_lease"), ms.nodeID, ms.advertiseAddr, 8*time.Second)
+	leaseTTL := 4 * time.Second
+	if v := os.Getenv("LEASE_TTL_SEC"); v != "" {
+		if sec, err := strconv.Atoi(v); err == nil && sec > 0 {
+			leaseTTL = time.Duration(sec) * time.Second
+		}
+	}
+	ms.lease = NewLeaseManager(eventDB.Collection("master_lease"), ms.nodeID, ms.advertiseAddr, leaseTTL)
+	log.Printf("⏱️ master lease TTL=%s", leaseTTL)
 	ms.snapshotCol = eventDB.Collection("master_snapshots")
 	ms.eventMongo = eventClient
 	ms.loadLastApplied(ctx)
@@ -628,6 +640,7 @@ func NewMasterServer() (*MasterServer, error) {
 	go hm.RemoveInactiveServers()
 	go ms.runSnapshotLoop()
 	go ms.runStandbyLoop()
+	ms.StartRepairLoop()
 
 	log.Println("✅ MasterServer initialized")
 	return ms, nil
@@ -636,6 +649,7 @@ func NewMasterServer() (*MasterServer, error) {
 // Starts the gRPC server and listens for incoming connections
 // Start runs the gRPC server
 func (ms *MasterServer) Start() {
+	ms.startHealthHTTP()
 	listener, err := net.Listen("tcp", ms.listenAddr)
 	if err != nil {
 		log.Fatalf("❌ Failed to listen on %s: %v", ms.listenAddr, err)
@@ -654,6 +668,24 @@ func (ms *MasterServer) Start() {
 	if err := grpcServer.Serve(listener); err != nil {
 		log.Fatalf("❌ Failed to serve gRPC: %v", err)
 	}
+}
+
+func (ms *MasterServer) startHealthHTTP() {
+	addr := envOr("HEALTH_ADDR", "")
+	if addr == "" {
+		return
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","role":"` + ms.Role() + `"}`))
+	})
+	go func() {
+		log.Printf("master health listening on %s", addr)
+		if err := http.ListenAndServe(addr, mux); err != nil {
+			log.Printf("master health server: %v", err)
+		}
+	}()
 }
 
 func (ms *MasterServer) RegisterChunkServer(ctx context.Context, req *pb.RegisterChunkServerRequest) (*pb.RegisterChunkServerResponse, error) {
@@ -1072,6 +1104,9 @@ func (ms *MasterServer) processRegisterFileJob(req *pb.RegisterFileRequest) (*pb
 	ms.dataManager.fileMetadata.Lock()
 	ms.dataManager.fileMetadata.m[fileID] = fileMetadata
 	ms.dataManager.fileMetadata.Unlock()
+	if ms.dedup != nil {
+		ms.dedup.IndexMetadata(fileMetadata)
+	}
 	ms.appendEvent(ctx, EventFileRegistered, fileMetadata)
 
 	// Construct response
@@ -1095,8 +1130,18 @@ func (ms *MasterServer) assignChunks(req *pb.RegisterFileRequest, fileID string)
 	servers := ms.hm.GetActiveChunkServers(ms.dataManager.chunkServers)
 	log.Printf("📋 Active servers: %v", servers)
 	addresses := make(map[string]string)
+	idByAddr := make(map[string]string)
+	activeAddrs := make(map[string]bool)
 	for k, v := range ms.serverAddresses {
 		addresses[k] = v
+		idByAddr[v] = k
+		activeAddrs[v] = true
+	}
+	candidateAddrs := make([]string, 0, len(servers))
+	for _, id := range servers {
+		if addr, ok := addresses[id]; ok {
+			candidateAddrs = append(candidateAddrs, addr)
+		}
 	}
 
 	ms.dataManager.serverLoads.RLock()
@@ -1132,6 +1177,22 @@ func (ms *MasterServer) assignChunks(req *pb.RegisterFileRequest, fileID string)
 			return nil, fmt.Errorf("invalid chunk size %d for chunk %d", chunkSize, i)
 		}
 
+		if reused, ok := ms.reuseDedupPlacement(chunkHash, candidateAddrs, activeAddrs); ok {
+			packet := NewChunkPacket(fileID, i, reused.Leader, reused.Replicas, chunkHash)
+			assignments.packets = append(assignments.packets, packet)
+			assignments.chunkAssignments[i] = packet.ToProtoChunkServers()
+			if ms.dedup != nil {
+				ms.dedup.Remember(chunkHash, reused)
+			}
+			log.Printf("✅ Dedup reused chunk %d hash=%s leader=%s replicas=%v", i, chunkHash, reused.Leader, reused.Replicas)
+			ms.updateLoadByAddr(idByAddr, reused.Leader, chunkSize)
+			for _, replicaAddr := range reused.Replicas {
+				ms.updateLoadByAddr(idByAddr, replicaAddr, chunkSize)
+			}
+			i++
+			continue
+		}
+
 		leaderID := ms.le.ElectLeader(chunkSize, servers, loads, spaces)
 		if leaderID == "" {
 			log.Printf("❌ No leader for chunk %d", i)
@@ -1165,9 +1226,24 @@ func (ms *MasterServer) assignChunks(req *pb.RegisterFileRequest, fileID string)
 			chunkSize = req.ChunkSizes[chunkIndex]
 			chunkHash := req.ChunkHashes[chunkIndex]
 
+			if reused, ok := ms.reuseDedupPlacement(chunkHash, candidateAddrs, activeAddrs); ok {
+				packet := NewChunkPacket(fileID, chunkIndex, reused.Leader, reused.Replicas, chunkHash)
+				assignments.packets = append(assignments.packets, packet)
+				assignments.chunkAssignments[chunkIndex] = packet.ToProtoChunkServers()
+				if ms.dedup != nil {
+					ms.dedup.Remember(chunkHash, reused)
+				}
+				log.Printf("✅ Dedup reused chunk %d hash=%s leader=%s replicas=%v", chunkIndex, chunkHash, reused.Leader, reused.Replicas)
+				ms.updateLoadByAddr(idByAddr, reused.Leader, chunkSize)
+				for _, replicaAddr := range reused.Replicas {
+					ms.updateLoadByAddr(idByAddr, replicaAddr, chunkSize)
+				}
+				continue
+			}
+
 			log.Printf("📋 Selecting replicas for chunk %d, hash=%s", chunkIndex, chunkHash)
-			replicas := ms.le.SelectReplicas(leaderID, 2, servers, chunkSize, spaces)
-			if len(replicas) < 2 {
+			replicas := ms.le.SelectReplicas(leaderID, requiredReplicaCount, servers, chunkSize, spaces)
+			if len(replicas) < requiredReplicaCount {
 				log.Printf("❌ Not enough replicas for chunk %d", chunkIndex)
 				return nil, fmt.Errorf("not enough replicas for chunk %d", chunkIndex)
 			}
@@ -1185,6 +1261,9 @@ func (ms *MasterServer) assignChunks(req *pb.RegisterFileRequest, fileID string)
 			packet := NewChunkPacket(fileID, chunkIndex, leaderAddr, replicaAddrs, chunkHash)
 			assignments.packets = append(assignments.packets, packet)
 			assignments.chunkAssignments[chunkIndex] = packet.ToProtoChunkServers()
+			if ms.dedup != nil {
+				ms.dedup.Remember(chunkHash, ChunkLocations{Leader: leaderAddr, Replicas: replicaAddrs})
+			}
 
 			log.Printf("✅ Assigned chunk %d to leader %s, replicas %v", chunkIndex, leaderID, replicas)
 
@@ -1199,6 +1278,60 @@ func (ms *MasterServer) assignChunks(req *pb.RegisterFileRequest, fileID string)
 
 	log.Printf("🎉 Assigned %d chunks for %s", len(assignments.chunkAssignments), fileID)
 	return assignments, nil
+}
+
+// reuseDedupPlacement returns live placement for an existing chunk hash, topping up replicas if needed.
+func (ms *MasterServer) reuseDedupPlacement(hash string, candidateAddrs []string, activeAddrs map[string]bool) (ChunkLocations, bool) {
+	if hash == "" {
+		return ChunkLocations{}, false
+	}
+	var loc ChunkLocations
+	var ok bool
+	if ms.dedup != nil {
+		loc, ok = ms.dedup.Lookup(hash)
+	}
+	if !ok {
+		files := ms.snapshotFileMetadata()
+		loc, ok = ScanMetadata(files, hash)
+	}
+	if !ok {
+		return ChunkLocations{}, false
+	}
+	live := liveLocations(loc, activeAddrs)
+	if live.Leader == "" {
+		return ChunkLocations{}, false
+	}
+	live.Replicas = topUpReplicas(live.Leader, live.Replicas, requiredReplicaCount, candidateAddrs)
+	if !hasRedundancy(live, requiredReplicaCount) {
+		return ChunkLocations{}, false
+	}
+	return live, true
+}
+
+func (ms *MasterServer) snapshotFileMetadata() []FileMetadata {
+	if ms == nil || ms.dataManager == nil || ms.dataManager.fileMetadata == nil {
+		return nil
+	}
+	ms.dataManager.fileMetadata.RLock()
+	defer ms.dataManager.fileMetadata.RUnlock()
+	out := make([]FileMetadata, 0, len(ms.dataManager.fileMetadata.m))
+	for _, v := range ms.dataManager.fileMetadata.m {
+		switch meta := v.(type) {
+		case FileMetadata:
+			out = append(out, meta)
+		case *FileMetadata:
+			if meta != nil {
+				out = append(out, *meta)
+			}
+		}
+	}
+	return out
+}
+
+func (ms *MasterServer) updateLoadByAddr(idByAddr map[string]string, addr string, chunkSize int64) {
+	if id, ok := idByAddr[addr]; ok {
+		ms.dataManager.UpdateLoad(id, chunkSize)
+	}
 }
 
 func (dm *DataManager) MaxChunksForServer(ms *MasterServer, spaces map[string]int64, serverID string, chunkSizes []int64) int {

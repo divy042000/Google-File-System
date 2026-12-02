@@ -12,6 +12,7 @@ import (
 	"api-gateway/internal/authz"
 	"api-gateway/internal/jwks"
 	"api-gateway/internal/master"
+	"api-gateway/internal/quota"
 )
 
 type Server struct {
@@ -21,6 +22,8 @@ type Server struct {
 	// ServiceSecret posts audit events to the auth server. It is the same value used for service tokens.
 	ServiceSecret string
 	HTTP          *http.Client
+	// Quota limits authenticated requests per subject. Nil disables limiting.
+	Quota *quota.Limiter
 }
 
 func (s *Server) Handler() http.Handler {
@@ -31,6 +34,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	mux.Handle("GET /admin", adminHandler())
+	mux.Handle("GET /admin/", adminHandler())
 	mux.HandleFunc("POST /v1/files/append", s.appendFile)
 	mux.HandleFunc("POST /v1/files", s.createFile)
 	mux.HandleFunc("GET /v1/files", s.getFile)
@@ -96,7 +101,7 @@ func (s *Server) createFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	capToken, err := s.mint(raw, rec.FileID, body.FileName, "write")
+	capToken, err := s.mint(raw, rec.FileID, body.FileName, "write", body.ChunkHashes)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -135,7 +140,7 @@ func (s *Server) getFile(w http.ResponseWriter, r *http.Request) {
 	if fileID == "" {
 		fileID = claims.Subject
 	}
-	capToken, err := s.mint(raw, fileID, name, "read")
+	capToken, err := s.mint(raw, fileID, name, "read", rec.ChunkHashes)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -251,7 +256,7 @@ func (s *Server) appendFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	capToken, err := s.mint(raw, rec.FileID, remote, "write")
+	capToken, err := s.mint(raw, rec.FileID, remote, "write", body.ChunkHashes)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -312,6 +317,7 @@ func (s *Server) renewCapability(w http.ResponseWriter, r *http.Request) {
 	recorded := false
 	defer func() { s.record(claims.Subject, "capability.renew", remote, recorded) }()
 	fileID := body.FileID
+	var chunkHashes []string
 	if s.Master != nil {
 		rec, err := s.Master.Metadata(r.Context(), remote, claims.Subject)
 		if err != nil {
@@ -325,12 +331,13 @@ func (s *Server) renewCapability(w http.ResponseWriter, r *http.Request) {
 		if rec.FileID != "" {
 			fileID = rec.FileID
 		}
+		chunkHashes = rec.ChunkHashes
 	}
 	if fileID == "" {
 		writeErr(w, http.StatusBadRequest, "file_id is required")
 		return
 	}
-	capToken, err := s.mint(raw, fileID, remote, body.Op)
+	capToken, err := s.mint(raw, fileID, remote, body.Op, chunkHashes)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -373,6 +380,10 @@ func (s *Server) authorize(w http.ResponseWriter, raw, perm, fileName string) (*
 		writeErr(w, http.StatusUnauthorized, "invalid access token")
 		return nil, false
 	}
+	if s.Quota != nil && !s.Quota.Allow(claims.Subject) {
+		writeErr(w, http.StatusTooManyRequests, "rate limit exceeded")
+		return nil, false
+	}
 	grants := toGrants(claims.Grants)
 	if fileName != "" && !authz.Allows(grants, perm, fileName) {
 		writeErr(w, http.StatusForbidden, "missing permission "+perm)
@@ -385,12 +396,16 @@ func (s *Server) authorize(w http.ResponseWriter, raw, perm, fileName string) (*
 	return claims, true
 }
 
-func (s *Server) mint(accessToken, fileID, fileName, op string) (string, error) {
-	body, _ := json.Marshal(map[string]string{
+func (s *Server) mint(accessToken, fileID, fileName, op string, chunkHashes []string) (string, error) {
+	payloadBody := map[string]any{
 		"file_id":   fileID,
 		"file_name": fileName,
 		"op":        op,
-	})
+	}
+	if len(chunkHashes) > 0 {
+		payloadBody["chunk_hashes"] = chunkHashes
+	}
+	body, _ := json.Marshal(payloadBody)
 	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(s.AuthURL, "/")+"/v1/capabilities", bytes.NewReader(body))
 	if err != nil {
 		return "", err

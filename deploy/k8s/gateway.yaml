@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: shardfs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gateway
+  template:
+    metadata:
+      labels:
+        app: gateway
+    spec:
+      containers:
+        - name: gateway
+          image: shardfs/api-gateway:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - name: LISTEN_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: LISTEN_ADDR_GATEWAY
+            - name: AUTH_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: AUTH_URL
+            - name: AUTH_JWKS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: AUTH_JWKS_URL
+            - name: MASTER_ADDRESS
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: MASTER_ADDRESS
+            - name: MASTER_SEEDS
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: MASTER_SEEDS
+            - name: SERVICE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: shardfs-secrets
+                  key: SERVICE_CLIENT_SECRET
+            - name: QUOTA_RPS
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: QUOTA_RPS
+            - name: QUOTA_BURST
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: QUOTA_BURST
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: shardfs
+spec:
+  selector:
+    app: gateway
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

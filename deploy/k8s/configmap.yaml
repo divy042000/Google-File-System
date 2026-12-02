@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shardfs-config
+  namespace: shardfs
+data:
+  AUTH_URL: "http://auth:8081"
+  AUTH_JWKS_URL: "http://auth:8081/.well-known/jwks.json"
+  LISTEN_ADDR_AUTH: ":8081"
+  LISTEN_ADDR_GATEWAY: ":8080"
+  LISTEN_ADDR_MASTER: ":50052"
+  MASTER_ADDRESS: "master:50052"
+  MASTER_SEEDS: "master:50052,master-standby:50052"
+  PRIMARY_ADDR: "master:50052"
+  MONGO_URI_PRIMARY: "mongodb://mongo:27017/gfs_db"
+  MONGO_URI_STANDBY: "mongodb://mongo:27017/gfs_db"
+  EVENT_MONGO_URI: "mongodb://mongo:27017/gfs_db"
+  MONGO_URI_AUTH: "mongodb://mongo:27017"
+  KEY_PATH: "/data/signing-key.json"
+  QUOTA_RPS: "20"
+  QUOTA_BURST: "40"
+  MAX_LAG: "50"

@@ -180,7 +180,7 @@ func (ms *MasterServer) runStandbyLoop() {
 }
 
 func (ms *MasterServer) followPrimary(addr string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	conn, err := grpc.DialContext(ctx, addr, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithBlock())
 	if err != nil {
@@ -189,7 +189,9 @@ func (ms *MasterServer) followPrimary(addr string) error {
 	defer conn.Close()
 
 	from := ms.appliedSeq() + 1
-	stream, err := pb.NewMasterHAClient(conn).SubscribeEvents(context.Background(), &pb.SubscribeEventsRequest{FromSeq: from})
+	sctx, scancel := context.WithCancel(context.Background())
+	defer scancel()
+	stream, err := pb.NewMasterHAClient(conn).SubscribeEvents(sctx, &pb.SubscribeEventsRequest{FromSeq: from})
 	if err != nil {
 		return err
 	}

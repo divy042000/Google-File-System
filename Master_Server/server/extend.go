@@ -127,6 +127,9 @@ func (ms *MasterServer) processAppendFileJob(req *pb.AppendFileRequest) (*pb.App
 	ms.dataManager.fileMetadata.Lock()
 	ms.dataManager.fileMetadata.m[existing.ID] = updated
 	ms.dataManager.fileMetadata.Unlock()
+	if ms.dedup != nil {
+		ms.dedup.IndexMetadata(updated)
+	}
 	ms.dataManager.clientFileMap.Lock()
 	ms.dataManager.clientFileMap.m[fmt.Sprintf("%s_%s", req.ClientId, req.FileName)] = existing.ID
 	ms.dataManager.clientFileMap.Unlock()

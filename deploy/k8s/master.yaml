@@ -1,0 +1,82 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: master
+  namespace: shardfs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: master
+  template:
+    metadata:
+      labels:
+        app: master
+    spec:
+      containers:
+        - name: master
+          image: shardfs/master-server:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 50052
+          env:
+            - name: LISTEN_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: LISTEN_ADDR_MASTER
+            - name: MONGO_URI
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: MONGO_URI_PRIMARY
+            - name: EVENT_MONGO_URI
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: EVENT_MONGO_URI
+            - name: MASTER_ROLE
+              value: primary
+            - name: MASTER_NODE_ID
+              value: master-1
+            - name: MASTER_ADVERTISE_ADDR
+              value: master:50052
+            - name: MASTER_SEEDS
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: MASTER_SEEDS
+            - name: AUTH_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: AUTH_URL
+            - name: AUTH_JWKS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: AUTH_JWKS_URL
+            - name: SERVICE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: shardfs-secrets
+                  key: SERVICE_CLIENT_SECRET
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: master
+  namespace: shardfs
+spec:
+  selector:
+    app: master
+  ports:
+    - name: grpc
+      port: 50052
+      targetPort: 50052

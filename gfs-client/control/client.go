@@ -147,6 +147,23 @@ func (c *Client) Delete(name string) error {
 	return c.do(http.MethodDelete, "/v1/files?name="+url.QueryEscape(name), nil, nil)
 }
 
+type ListedFile struct {
+	FileName   string `json:"file_name"`
+	FileID     string `json:"file_id"`
+	TotalSize  int64  `json:"total_size"`
+	ChunkCount int32  `json:"chunk_count"`
+}
+
+func (c *Client) List() ([]ListedFile, error) {
+	var out struct {
+		Files []ListedFile `json:"files"`
+	}
+	if err := c.do(http.MethodGet, "/v1/files", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Files, nil
+}
+
 // Capability asks the gateway for a fresh chunk capability. The access token stays on this client.
 func (c *Client) Capability(fileID, fileName, op string) (string, error) {
 	var out struct {

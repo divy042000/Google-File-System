@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ShardFS Admin</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --danger: #f87171;
+      --ok: #4ade80;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: radial-gradient(ellipse at top, #1e293b 0%, var(--bg) 55%);
+      color: var(--text);
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 2.5rem 1.25rem 3rem;
+    }
+    h1 {
+      margin: 0 0 0.25rem;
+      font-size: 1.75rem;
+      letter-spacing: 0.04em;
+      font-weight: 700;
+    }
+    .tagline {
+      margin: 0 0 1.75rem;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    section {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 1.25rem;
+      margin-bottom: 1rem;
+    }
+    section h2 {
+      margin: 0 0 0.85rem;
+      font-size: 0.95rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    label {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-bottom: 0.35rem;
+    }
+    input {
+      width: 100%;
+      margin-bottom: 0.85rem;
+      padding: 0.55rem 0.65rem;
+      border: 1px solid var(--border);
+      background: #0b1220;
+      color: var(--text);
+      font: inherit;
+    }
+    input:focus {
+      outline: 1px solid var(--accent);
+      border-color: var(--accent);
+    }
+    button {
+      font: inherit;
+      cursor: pointer;
+      border: 1px solid var(--accent);
+      background: transparent;
+      color: var(--accent);
+      padding: 0.45rem 0.9rem;
+      margin-right: 0.5rem;
+    }
+    button:hover { background: rgba(56, 189, 248, 0.12); }
+    button.secondary {
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+    .status {
+      margin-top: 0.75rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+      white-space: pre-wrap;
+    }
+    .status.ok { color: var(--ok); }
+    .status.err { color: var(--danger); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.45rem 0.35rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .empty { color: var(--muted); font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>ShardFS</h1>
+    <p class="tagline">Admin console — auth, files, health</p>
+
+    <section>
+      <h2>Login</h2>
+      <form id="login-form">
+        <label for="username">Username</label>
+        <input id="username" name="username" autocomplete="username" required />
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required />
+        <div class="row">
+          <button type="submit">Sign in</button>
+          <button type="button" class="secondary" id="logout-btn">Clear token</button>
+        </div>
+      </form>
+      <div id="login-status" class="status"></div>
+    </section>
+
+    <section>
+      <h2>Health</h2>
+      <div class="row">
+        <button type="button" id="health-btn">Refresh</button>
+      </div>
+      <div id="health-status" class="status"></div>
+    </section>
+
+    <section>
+      <h2>Files</h2>
+      <div class="row">
+        <button type="button" id="files-btn">List files</button>
+      </div>
+      <div id="files-status" class="status"></div>
+      <div id="files-table"></div>
+    </section>
+  </main>
+  <script>
+    const authBase = () => {
+      const q = new URLSearchParams(location.search).get("auth");
+      return (q || "http://localhost:8081").replace(/\/$/, "");
+    };
+    const gatewayBase = () => location.origin.replace(/\/$/, "");
+    const tokenKey = "shardfs_admin_token";
+
+    function setStatus(el, msg, ok) {
+      el.textContent = msg;
+      el.className = "status" + (ok === true ? " ok" : ok === false ? " err" : "");
+    }
+
+    function savedToken() {
+      return sessionStorage.getItem(tokenKey) || "";
+    }
+
+    document.getElementById("login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const status = document.getElementById("login-status");
+      const username = document.getElementById("username").value.trim();
+      const password = document.getElementById("password").value;
+      setStatus(status, "Signing in…");
+      try {
+        const res = await fetch(authBase() + "/v1/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setStatus(status, body.error || ("login failed: " + res.status), false);
+          return;
+        }
+        sessionStorage.setItem(tokenKey, body.access_token || "");
+        setStatus(status, "Signed in as " + username, true);
+      } catch (err) {
+        setStatus(status, String(err), false);
+      }
+    });
+
+    document.getElementById("logout-btn").addEventListener("click", () => {
+      sessionStorage.removeItem(tokenKey);
+      setStatus(document.getElementById("login-status"), "Token cleared", true);
+    });
+
+    document.getElementById("health-btn").addEventListener("click", async () => {
+      const status = document.getElementById("health-status");
+      setStatus(status, "Checking…");
+      try {
+        const res = await fetch(gatewayBase() + "/healthz");
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setStatus(status, "unhealthy: " + res.status, false);
+          return;
+        }
+        setStatus(status, "gateway " + (body.status || "ok"), true);
+      } catch (err) {
+        setStatus(status, String(err), false);
+      }
+    });
+
+    document.getElementById("files-btn").addEventListener("click", async () => {
+      const status = document.getElementById("files-status");
+      const table = document.getElementById("files-table");
+      const token = savedToken();
+      if (!token) {
+        setStatus(status, "Sign in first", false);
+        return;
+      }
+      setStatus(status, "Loading…");
+      table.innerHTML = "";
+      try {
+        const res = await fetch(gatewayBase() + "/v1/files", {
+          headers: { Authorization: "Bearer " + token },
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setStatus(status, body.error || ("list failed: " + res.status), false);
+          return;
+        }
+        const files = body.files || [];
+        setStatus(status, files.length + " file(s)", true);
+        if (!files.length) {
+          table.innerHTML = '<p class="empty">No files visible for this subject.</p>';
+          return;
+        }
+        let html = "<table><thead><tr><th>Name</th><th>File ID</th><th>Size</th><th>Chunks</th></tr></thead><tbody>";
+        for (const f of files) {
+          html += "<tr><td>" + esc(f.file_name) + "</td><td>" + esc(f.file_id) +
+            "</td><td>" + esc(String(f.total_size)) + "</td><td>" + esc(String(f.chunk_count)) + "</td></tr>";
+        }
+        html += "</tbody></table>";
+        table.innerHTML = html;
+      } catch (err) {
+        setStatus(status, String(err), false);
+      }
+    });
+
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    if (savedToken()) {
+      setStatus(document.getElementById("login-status"), "Token present in this session", true);
+    }
+    document.getElementById("health-btn").click();
+  </script>
+</body>
+</html>

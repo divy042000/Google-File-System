@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: master-standby
+  namespace: shardfs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: master-standby
+  template:
+    metadata:
+      labels:
+        app: master-standby
+    spec:
+      containers:
+        - name: master-standby
+          image: shardfs/master-server:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 50052
+          env:
+            - name: LISTEN_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: LISTEN_ADDR_MASTER
+            - name: MONGO_URI
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: MONGO_URI_STANDBY
+            - name: EVENT_MONGO_URI
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: EVENT_MONGO_URI
+            - name: MASTER_ROLE
+              value: standby
+            - name: MASTER_NODE_ID
+              value: master-2
+            - name: MASTER_ADVERTISE_ADDR
+              value: master-standby:50052
+            - name: PRIMARY_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: PRIMARY_ADDR
+            - name: MASTER_SEEDS
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: MASTER_SEEDS
+            - name: AUTH_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: AUTH_URL
+            - name: AUTH_JWKS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: AUTH_JWKS_URL
+            - name: SERVICE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: shardfs-secrets
+                  key: SERVICE_CLIENT_SECRET
+            - name: MAX_LAG
+              valueFrom:
+                configMapKeyRef:
+                  name: shardfs-config
+                  key: MAX_LAG
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: master-standby
+  namespace: shardfs
+spec:
+  selector:
+    app: master-standby
+  ports:
+    - name: grpc
+      port: 50052
+      targetPort: 50052

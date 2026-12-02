@@ -55,6 +55,14 @@ func (lm *LeaseManager) Held() bool {
 	return lm.held
 }
 
+// HeldAtEpoch reports whether this node currently holds the lease at epoch.
+// Useful for fencing: reject work stamped with a stale epoch after takeover.
+func (lm *LeaseManager) HeldAtEpoch(epoch int64) bool {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	return lm.held && lm.epoch == epoch
+}
+
 func (lm *LeaseManager) HolderAddr() string {
 	lm.mu.Lock()
 	defer lm.mu.Unlock()

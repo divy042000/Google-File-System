@@ -102,18 +102,31 @@ func (c *Client) discover(ctx context.Context) error {
 	return nil
 }
 
-// withPrimaryRetry runs call, and on a not-primary error discovers once and retries once.
+// withPrimaryRetry runs call up to 3 times. On IsRetriableMaster errors it
+// rediscovers the primary, waits 200ms, and retries.
 func (c *Client) withPrimaryRetry(ctx context.Context, call func() error) error {
-	err := call()
-	if !IsNotPrimary(err) {
-		return err
+	const maxAttempts = 3
+	var err error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		err = call()
+		if err == nil || !IsRetriableMaster(err) {
+			return err
+		}
+		if attempt == maxAttempts {
+			break
+		}
+		log.Printf("master call retriable (%v); rediscovering primary (attempt %d/%d)", err, attempt, maxAttempts)
+		if derr := c.discover(ctx); derr != nil {
+			log.Printf("rediscover primary failed: %v", derr)
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
-	log.Printf("master call failed because the peer is not primary; discovering once")
-	if derr := c.discover(ctx); derr != nil {
-		log.Printf("rediscover primary failed: %v", derr)
-		return err
-	}
-	return call()
+	return err
 }
 
 func discoverPrimary(ctx context.Context, dial func(string) (*grpc.ClientConn, error), seeds []string) (string, *grpc.ClientConn, error) {
@@ -143,9 +156,20 @@ func discoverPrimary(ctx context.Context, dial func(string) (*grpc.ClientConn, e
 				last = err
 				continue
 			}
-			return info.PrimaryAddr, pconn, nil
+			// Verify the redirected peer is actually reachable and primary.
+			pinfo, perr := masterpb.NewMasterServiceClient(pconn).GetMasterInfo(ctx, &masterpb.GetMasterInfoRequest{})
+			if perr != nil {
+				pconn.Close()
+				last = perr
+				continue
+			}
+			if pinfo.Role == "primary" {
+				return info.PrimaryAddr, pconn, nil
+			}
+			pconn.Close()
+		} else {
+			conn.Close()
 		}
-		conn.Close()
 	}
 	if last == nil {
 		last = fmt.Errorf("no reachable master in seeds %v", seeds)

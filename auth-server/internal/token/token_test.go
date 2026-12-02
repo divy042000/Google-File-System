@@ -58,12 +58,30 @@ func TestAccessCapabilityAndServiceAreDistinct(t *testing.T) {
 		t.Fatalf("permission lists: %+v %+v", claims.Permissions, claims.Resources)
 	}
 
-	capToken, err := key.SignCapability("alice", "file_1", "/data/team-a/n", "read")
+	capToken, err := key.SignCapability("alice", "file_1", "/data/team-a/n", "read", "h1", "h2")
 	if err != nil {
 		t.Fatal(err)
 	}
+	capClaims, err := key.ParseCapability(capToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(capClaims.ChunkHashes) != 2 || capClaims.ChunkHashes[0] != "h1" || capClaims.ChunkHashes[1] != "h2" {
+		t.Fatalf("capability chunk hashes: %+v", capClaims.ChunkHashes)
+	}
 	if _, err := key.ParseAccess(capToken); err == nil {
 		t.Fatal("capability token must not pass as an access token")
+	}
+	unbound, err := key.SignCapability("alice", "file_1", "/data/team-a/n", "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unboundClaims, err := key.ParseCapability(unbound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unboundClaims.ChunkHashes) != 0 {
+		t.Fatalf("unbound capability should omit hashes: %+v", unboundClaims.ChunkHashes)
 	}
 	svc, err := key.SignService("master")
 	if err != nil {

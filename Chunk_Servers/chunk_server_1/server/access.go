@@ -21,9 +21,10 @@ const tokenIssuer = "shardfs-auth"
 
 type tokenClaims struct {
 	jwt.RegisteredClaims
-	FileID string `json:"file_id"`
-	Op     string `json:"op"`
-	Typ    string `json:"typ"`
+	FileID      string   `json:"file_id"`
+	Op          string   `json:"op"`
+	ChunkHashes []string `json:"chunk_hashes,omitempty"`
+	Typ         string   `json:"typ"`
 }
 
 type keyCache struct {
@@ -120,7 +121,7 @@ func incomingFileID(ctx context.Context) string {
 	return vals[0]
 }
 
-func authorizeCapability(ctx context.Context, op, fileID string) error {
+func authorizeCapability(ctx context.Context, op, fileID, chunkHash string) error {
 	if !chunkKeys.enabled() {
 		return nil
 	}
@@ -134,7 +135,21 @@ func authorizeCapability(ctx context.Context, op, fileID string) error {
 	if fileID == "" || claims.FileID != fileID {
 		return fmt.Errorf("capability file_id mismatch")
 	}
+	if len(claims.ChunkHashes) > 0 {
+		if chunkHash == "" || !containsHash(claims.ChunkHashes, chunkHash) {
+			return fmt.Errorf("capability chunk_hash mismatch")
+		}
+	}
 	return nil
+}
+
+func containsHash(hashes []string, want string) bool {
+	for _, h := range hashes {
+		if h == want {
+			return true
+		}
+	}
+	return false
 }
 
 func authorizeService(ctx context.Context) error {

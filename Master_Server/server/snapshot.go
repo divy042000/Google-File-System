@@ -189,6 +189,12 @@ func (ms *MasterServer) restoreSnapshot(snap *MasterSnapshot) {
 		ms.dataManager.fileMetadata.m[fm.ID] = fm
 	}
 	ms.dataManager.fileMetadata.Unlock()
+	if ms.dedup != nil {
+		ms.dedup = NewDedupIndex()
+		for _, fm := range snap.FileMetadata {
+			ms.dedup.IndexMetadata(fm)
+		}
+	}
 
 	if ms.hm != nil {
 		ms.hm.mu.Lock()

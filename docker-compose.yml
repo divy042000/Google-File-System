@@ -1,0 +1,230 @@
+# Unified ShardFS stack. One command: docker compose up -d --build
+services:
+  mongodb:
+    image: mongo:7.0
+    container_name: master_server_mongodb_1
+    ports:
+      - "27017:27017"
+    networks:
+      - shared_file_network
+    volumes:
+      - mongo_data:/data/db
+    environment:
+      MONGO_INITDB_DATABASE: gfs_db
+
+  master-server:
+    build:
+      context: ./Master_Server
+      dockerfile: Dockerfile
+    container_name: master_server_container
+    ports:
+      - "50052:50052"
+      - "8082:8082"
+    networks:
+      - shared_file_network
+    volumes:
+      - master_data:/data
+    depends_on:
+      - mongodb
+    environment:
+      MONGO_URI: mongodb://mongodb:27017/gfs_db
+      EVENT_MONGO_URI: mongodb://mongodb:27017/gfs_db
+      MASTER_ROLE: primary
+      MASTER_NODE_ID: master-1
+      MASTER_ADVERTISE_ADDR: master_server_container:50052
+      LISTEN_ADDR: ":50052"
+      HEALTH_ADDR: ":8082"
+      MASTER_SEEDS: master_server_container:50052,master_standby_container:50052
+      AUTH_URL: http://auth:8081
+      AUTH_JWKS_URL: http://auth:8081/.well-known/jwks.json
+      SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+      LEASE_TTL_SEC: ${LEASE_TTL_SEC:-4}
+      REPAIR_INTERVAL_SEC: ${REPAIR_INTERVAL_SEC:-300}
+
+  master-standby:
+    build:
+      context: ./Master_Server
+      dockerfile: Dockerfile
+    container_name: master_standby_container
+    ports:
+      - "50055:50052"
+      - "8083:8082"
+    networks:
+      - shared_file_network
+    volumes:
+      - master_standby_data:/data
+    depends_on:
+      - mongodb
+      - master-server
+    environment:
+      # Shared Mongo with primary (Phase B) so failover sees the same metadata.
+      MONGO_URI: mongodb://mongodb:27017/gfs_db
+      EVENT_MONGO_URI: mongodb://mongodb:27017/gfs_db
+      MASTER_ROLE: standby
+      MASTER_NODE_ID: master-2
+      MASTER_ADVERTISE_ADDR: master_standby_container:50052
+      PRIMARY_ADDR: master_server_container:50052
+      LISTEN_ADDR: ":50052"
+      HEALTH_ADDR: ":8082"
+      MASTER_SEEDS: master_server_container:50052,master_standby_container:50052
+      AUTH_URL: http://auth:8081
+      AUTH_JWKS_URL: http://auth:8081/.well-known/jwks.json
+      SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+      LEASE_TTL_SEC: ${LEASE_TTL_SEC:-4}
+      MAX_LAG: "50"
+
+  auth-server:
+    build:
+      context: ./auth-server
+      dockerfile: Dockerfile
+    container_name: auth_server_container
+    ports:
+      - "8081:8081"
+    networks:
+      shared_file_network:
+        aliases:
+          - auth
+    volumes:
+      - auth_keys:/data
+    depends_on:
+      - mongodb
+    environment:
+      MONGO_URI: mongodb://mongodb:27017
+      LISTEN_ADDR: ":8081"
+      KEY_PATH: /data/signing-key.json
+      BOOTSTRAP_ADMIN_USER: ${BOOTSTRAP_ADMIN_USER:-admin}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-admin-change-me}
+      SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    container_name: api_gateway_container
+    ports:
+      - "8080:8080"
+    networks:
+      shared_file_network:
+        aliases:
+          - gateway
+    depends_on:
+      - auth-server
+      - master-server
+    environment:
+      LISTEN_ADDR: ":8080"
+      AUTH_URL: http://auth:8081
+      AUTH_JWKS_URL: http://auth:8081/.well-known/jwks.json
+      MASTER_ADDRESS: master_server_container:50052
+      MASTER_SEEDS: master_server_container:50052,master_standby_container:50052
+      SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+      QUOTA_RPS: ${QUOTA_RPS:-20}
+      QUOTA_BURST: ${QUOTA_BURST:-40}
+
+  chunk-server-1:
+    build:
+      context: ./Chunk_Servers/chunk_server_1
+      dockerfile: dockerfile
+    container_name: chunk_server_container_1
+    ports:
+      - "50051:50051"
+      - "8088:8088"
+    networks:
+      - shared_file_network
+    volumes:
+      - chunk_data_1:/chunk_server_1/data
+    depends_on:
+      - master-server
+      - auth-server
+    environment:
+      SERVER_ID: chunk_server_1
+      STORAGE_PATH: /chunk_server_1/data
+      CHUNK_SERVER_ADDRESS: chunk_server_container_1:50051
+      MASTER_ADDRESS: master_server_container:50052
+      MASTER_SEEDS: master_server_container:50052,master_standby_container:50052
+      AUTH_URL: http://auth:8081
+      AUTH_JWKS_URL: http://auth:8081/.well-known/jwks.json
+      SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+      HEALTH_ADDR: ":8088"
+
+  chunk-server-2:
+    build:
+      context: ./Chunk_Servers/chunk_server_2
+      dockerfile: dockerfile
+    container_name: chunk_server_container_2
+    ports:
+      - "50053:50053"
+      - "8089:8088"
+    networks:
+      - shared_file_network
+    volumes:
+      - chunk_data_2:/chunk_server_2/data
+    depends_on:
+      - master-server
+      - auth-server
+    environment:
+      SERVER_ID: chunk_server_2
+      STORAGE_PATH: /chunk_server_2/data
+      CHUNK_SERVER_ADDRESS: chunk_server_container_2:50053
+      MASTER_ADDRESS: master_server_container:50052
+      MASTER_SEEDS: master_server_container:50052,master_standby_container:50052
+      AUTH_URL: http://auth:8081
+      AUTH_JWKS_URL: http://auth:8081/.well-known/jwks.json
+      SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+      HEALTH_ADDR: ":8088"
+
+  chunk-server-3:
+    build:
+      context: ./Chunk_Servers/chunk_server_3
+      dockerfile: dockerfile
+    container_name: chunk_server_container_3
+    ports:
+      - "50054:50054"
+      - "8090:8088"
+    networks:
+      - shared_file_network
+    volumes:
+      - chunk_data_3:/chunk_server_3/data
+    depends_on:
+      - master-server
+      - auth-server
+    environment:
+      SERVER_ID: chunk_server_3
+      STORAGE_PATH: /chunk_server_3/data
+      CHUNK_SERVER_ADDRESS: chunk_server_container_3:50054
+      MASTER_ADDRESS: master_server_container:50052
+      MASTER_SEEDS: master_server_container:50052,master_standby_container:50052
+      AUTH_URL: http://auth:8081
+      AUTH_JWKS_URL: http://auth:8081/.well-known/jwks.json
+      SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+      HEALTH_ADDR: ":8088"
+
+  gfs-client:
+    build:
+      context: ./gfs-client
+      dockerfile: dockerfile
+    container_name: gfs_client_container
+    profiles:
+      - client
+    networks:
+      - shared_file_network
+    environment:
+      AUTH_URL: http://auth:8081
+      GATEWAY_URL: http://gateway:8080
+    volumes:
+      - ./gfs-client/data:/data
+    tty: true
+    stdin_open: true
+
+volumes:
+  mongo_data:
+  master_data:
+  master_standby_data:
+  auth_keys:
+  chunk_data_1:
+  chunk_data_2:
+  chunk_data_3:
+
+networks:
+  shared_file_network:
+    name: shared_file_network
+    driver: bridge

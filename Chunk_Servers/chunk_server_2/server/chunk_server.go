@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -83,32 +84,42 @@ func (cs *ChunkServer) Start() {
 		Address:  chunkServerAddr,
 	}
 	log.Printf("Attempting to register chunk server %s at %s with master %s", cs.serverID, chunkServerAddr, addr)
-	resp, err := client.RegisterChunkServer(context.Background(), req)
-	err = afterNotPrimary(err, func() error {
-		if conn != nil {
-			_ = conn.Close()
-			conn = nil
+	var resp *pb.RegisterChunkServerResponse
+	registered := false
+	for attempt := 1; attempt <= 30; attempt++ {
+		resp, err = client.RegisterChunkServer(context.Background(), req)
+		err = afterNotPrimary(err, func() error {
+			if conn != nil {
+				_ = conn.Close()
+				conn = nil
+			}
+			rctx, rcancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer rcancel()
+			var derr error
+			addr, conn, derr = pb.DiscoverPrimary(rctx, dialMaster, masterSeeds(cs.masterAddress))
+			if derr != nil {
+				log.Printf("⚠️ rediscover primary failed: %v", derr)
+				return derr
+			}
+			log.Printf("using primary master %s", addr)
+			cs.masterAddress = addr
+			cs.heartbeatManager.SetMasterAddress(addr)
+			client = pb.NewMasterServiceClient(conn)
+			return nil
+		}, func() error {
+			var rerr error
+			resp, rerr = client.RegisterChunkServer(context.Background(), req)
+			return rerr
+		})
+		if err == nil {
+			registered = true
+			break
 		}
-		rctx, rcancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer rcancel()
-		var derr error
-		addr, conn, derr = pb.DiscoverPrimary(rctx, dialMaster, masterSeeds(cs.masterAddress))
-		if derr != nil {
-			log.Printf("⚠️ rediscover primary failed: %v", derr)
-			return derr
-		}
-		log.Printf("using primary master %s", addr)
-		cs.masterAddress = addr
-		cs.heartbeatManager.SetMasterAddress(addr)
-		client = pb.NewMasterServiceClient(conn)
-		return nil
-	}, func() error {
-		var rerr error
-		resp, rerr = client.RegisterChunkServer(context.Background(), req)
-		return rerr
-	})
-	if err != nil {
-		log.Printf("❌ Failed to register with master: %v", err)
+		log.Printf("⚠️ register attempt %d/30 failed: %v", attempt, err)
+		time.Sleep(2 * time.Second)
+	}
+	if !registered {
+		log.Printf("❌ Failed to register with master after retries: %v", err)
 	} else if resp != nil {
 		log.Printf("✅ Registered with master: %s", resp.Message)
 	}
@@ -124,6 +135,8 @@ func (cs *ChunkServer) Start() {
 	pb.RegisterHeartbeatServiceServer(grpcServer, cs.heartbeatManager)
 
 	go cs.heartbeatManager.StartHeartbeat()
+	go cs.startOrphanGC()
+	cs.startHealthHTTP()
 
 	log.Printf("✅ Chunk Server %s started on port 50053", cs.serverID)
 	if err := grpcServer.Serve(listener); err != nil {
@@ -199,6 +212,7 @@ func (cs *ChunkServer) UploadChunk(stream pb.ChunkService_UploadChunkServer) err
 			}
 
 			log.Printf("📦 UploadChunk process complete for chunk (hash: %s, index: %d) of file '%s'", chunkHash, chunkIndex, fileID)
+			cs.reportChunkToMaster(fmt.Sprintf("%s_%d", chunkHash, chunkIndex))
 			return stream.SendAndClose(&pb.ChunkUploadResponse{
 				Success:    true,
 				Message:    "Chunk uploaded and replicated",
@@ -214,7 +228,7 @@ func (cs *ChunkServer) UploadChunk(stream pb.ChunkService_UploadChunkServer) err
 
 		log.Printf("📡 Receiving data for chunk (hash: %s, index: %d), file '%s'...", req.ChunkHash, req.ChunkIndex, req.FileId)
 		if !authorized {
-			if err := authorizeCapability(stream.Context(), "write", req.FileId); err != nil {
+			if err := authorizeCapability(stream.Context(), "write", req.FileId, req.ChunkHash); err != nil {
 				return err
 			}
 			authorized = true
@@ -314,7 +328,7 @@ func (cs *ChunkServer) SendChunk(ctx context.Context, req *pb.ReplicationRequest
 
 // ReadChunk handles chunk read requests from clients
 func (cs *ChunkServer) DownloadChunk(ctx context.Context, req *pb.DownloadRequest) (*pb.DownloadResponse, error) {
-	if err := authorizeCapability(ctx, "read", incomingFileID(ctx)); err != nil {
+	if err := authorizeCapability(ctx, "read", incomingFileID(ctx), req.ChunkHash); err != nil {
 		return nil, err
 	}
 	chunkID := fmt.Sprintf("%s_%d", req.ChunkHash, req.ChunkIndex)
@@ -458,4 +472,105 @@ func mergeStatusMaps(m1, m2 map[string]bool) map[string]bool {
 		merged[k] = v
 	}
 	return merged
+}
+
+// reportChunkToMaster best-effort notifies the master that this server stores chunkID.
+// Failures are logged only and must not affect the upload response.
+func (cs *ChunkServer) reportChunkToMaster(chunkID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	var conn *grpc.ClientConn
+	defer func() {
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}()
+
+	addr, conn, err := pb.DiscoverPrimary(ctx, dialMaster, masterSeeds(cs.masterAddress))
+	if err != nil {
+		log.Printf("⚠️ ReportChunk discovery failed for %s, falling back to %s: %v", chunkID, cs.masterAddress, err)
+		addr = cs.masterAddress
+		conn, err = dialMaster(addr)
+		if err != nil {
+			log.Printf("⚠️ ReportChunk dial failed for %s: %v", chunkID, err)
+			return
+		}
+	}
+	cs.masterAddress = addr
+	cs.heartbeatManager.SetMasterAddress(addr)
+
+	client := pb.NewMasterServiceClient(conn)
+	req := &pb.ChunkReport{
+		ChunkId:  chunkID,
+		ServerId: cs.serverID,
+		Version:  1,
+	}
+	resp, err := client.ReportChunk(ctx, req)
+	err = afterNotPrimary(err, func() error {
+		if conn != nil {
+			_ = conn.Close()
+			conn = nil
+		}
+		rctx, rcancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer rcancel()
+		var derr error
+		addr, conn, derr = pb.DiscoverPrimary(rctx, dialMaster, masterSeeds(cs.masterAddress))
+		if derr != nil {
+			return derr
+		}
+		cs.masterAddress = addr
+		cs.heartbeatManager.SetMasterAddress(addr)
+		client = pb.NewMasterServiceClient(conn)
+		return nil
+	}, func() error {
+		var rerr error
+		resp, rerr = client.ReportChunk(ctx, req)
+		return rerr
+	})
+	if err != nil {
+		log.Printf("⚠️ ReportChunk failed for %s: %v", chunkID, err)
+		return
+	}
+	if resp != nil && !resp.Success {
+		log.Printf("⚠️ ReportChunk rejected for %s: %s", chunkID, resp.Message)
+		return
+	}
+	log.Printf("📣 Reported chunk %s to master", chunkID)
+}
+
+func (cs *ChunkServer) startOrphanGC() {
+	run := func() {
+		if err := storage.CleanupTempFiles(cs.storagePath); err != nil {
+			log.Printf("⚠️ orphan GC failed: %v", err)
+		}
+	}
+	run()
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		run()
+	}
+}
+
+func (cs *ChunkServer) startHealthHTTP() {
+	addr := strings.TrimSpace(os.Getenv("HEALTH_ADDR"))
+	if addr == "" {
+		return
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	go func() {
+		log.Printf("chunk server health listening on %s", addr)
+		if err := http.ListenAndServe(addr, mux); err != nil {
+			log.Printf("chunk server health: %v", err)
+		}
+	}()
 }

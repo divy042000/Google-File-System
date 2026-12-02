@@ -47,23 +47,25 @@ func TestDeleteChunkFromDiskRemovesChunkAndMeta(t *testing.T) {
 		t.Fatalf("WriteChunk: %v", err)
 	}
 
-	// Current DeleteChunkFromDisk omits the ".chunk" extension (known path quirk).
-	// Verify write path first, then delete using the on-disk basename that ListStoredChunks returns.
+	chunkPath := filepath.Join(dir, hash+"_3.chunk")
+	metaPath := filepath.Join(dir, hash+"_3.meta")
+	for _, p := range []string{chunkPath, metaPath} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected %s to exist before delete: %v", p, err)
+		}
+	}
+
+	if err := DeleteChunkFromDisk(hash, 3, dir); err != nil {
+		t.Fatalf("DeleteChunkFromDisk failed: %v", err)
+	}
+
+	for _, p := range []string{chunkPath, metaPath} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be deleted, stat err = %v", p, err)
+		}
+	}
+
 	ids, err := ListStoredChunks(dir)
-	if err != nil || len(ids) != 1 {
-		t.Fatalf("expected 1 stored chunk, got %#v err=%v", ids, err)
-	}
-
-	chunkPath := filepath.Join(dir, ids[0]+".chunk")
-	metaPath := filepath.Join(dir, ids[0]+".meta")
-	if err := os.Remove(chunkPath); err != nil {
-		t.Fatalf("remove chunk: %v", err)
-	}
-	if err := os.Remove(metaPath); err != nil {
-		t.Fatalf("remove meta: %v", err)
-	}
-
-	ids, err = ListStoredChunks(dir)
 	if err != nil {
 		t.Fatalf("ListStoredChunks after delete: %v", err)
 	}

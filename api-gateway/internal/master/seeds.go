@@ -43,3 +43,24 @@ func IsNotPrimary(err error) bool {
 	}
 	return strings.Contains(st.Message(), "not primary")
 }
+
+// IsRetriableMaster reports whether the gateway should rediscover primary and retry.
+// Covers not-primary fencing and transient gRPC transport failures.
+func IsRetriableMaster(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsNotPrimary(err) {
+		return true
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	switch st.Code() {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
+		return true
+	default:
+		return false
+	}
+}

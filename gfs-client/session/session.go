@@ -255,6 +255,23 @@ func extendedManifest(meta *control.FileResult, added []chunking.Descriptor) (in
 	return meta.TotalSize + addedBytes, meta.ChunkCount + int32(len(added)), nil
 }
 
+// List returns files visible to the current access token.
+func (s *Session) List() ([]control.ListedFile, error) {
+	var last error
+	for attempt := 1; attempt <= 3; attempt++ {
+		files, err := s.control.List()
+		if err == nil {
+			return files, nil
+		}
+		last = err
+		log.Printf("[session] list attempt %d: %v", attempt, err)
+		if attempt < 3 {
+			time.Sleep(2 * time.Second)
+		}
+	}
+	return nil, fmt.Errorf("list: %w", last)
+}
+
 // Delete removes remotePath through the gateway.
 func (s *Session) Delete(remotePath string) error {
 	remotePath, err := canonicalRemote(remotePath)

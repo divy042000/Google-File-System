@@ -137,6 +137,9 @@ func (ms *MasterServer) applyFileRegistered(ctx context.Context, payload []byte)
 	ms.dataManager.fileMetadata.Lock()
 	ms.dataManager.fileMetadata.m[meta.ID] = meta
 	ms.dataManager.fileMetadata.Unlock()
+	if ms.dedup != nil {
+		ms.dedup.IndexMetadata(meta)
+	}
 
 	_, err := ms.db.Collection("file_metadata").ReplaceOne(ctx, bson.M{"_id": meta.ID}, meta, options.Replace().SetUpsert(true))
 	return err

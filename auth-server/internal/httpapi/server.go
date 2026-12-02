@@ -159,9 +159,10 @@ func (s *Server) createBinding(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) capability(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		FileID   string `json:"file_id"`
-		FileName string `json:"file_name"`
-		Op       string `json:"op"`
+		FileID      string   `json:"file_id"`
+		FileName    string   `json:"file_name"`
+		Op          string   `json:"op"`
+		ChunkHashes []string `json:"chunk_hashes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -182,7 +183,7 @@ func (s *Server) capability(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	raw, err := s.Key.SignCapability(claims.Subject, body.FileID, body.FileName, body.Op)
+	raw, err := s.Key.SignCapabilityWithChunks(claims.Subject, body.FileID, body.FileName, body.Op, body.ChunkHashes)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to sign capability")
 		return

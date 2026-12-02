@@ -140,7 +140,27 @@ func DeleteChunkFromDisk(chunkHash string, chunkIndex int32, baseDir string) err
 	return nil
 }
 
-
+// CleanupTempFiles removes leftover *.tmp and *.deleting files under baseDir.
+func CleanupTempFiles(baseDir string) error {
+	entries, err := os.ReadDir(baseDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".tmp") && !strings.HasSuffix(name, ".deleting") {
+			continue
+		}
+		path := filepath.Join(baseDir, name)
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
 
 // ListStoredChunks returns a list of all stored chunk IDs in the storage path
 func ListStoredChunks(storagePath string) ([]string, error) {

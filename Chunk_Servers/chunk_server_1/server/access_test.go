@@ -16,7 +16,7 @@ import (
 )
 
 func TestCapabilityAndServiceChecks(t *testing.T) {
-	if err := authorizeCapability(context.Background(), "read", "file_1"); err != nil {
+	if err := authorizeCapability(context.Background(), "read", "file_1", ""); err != nil {
 		t.Fatalf("checks must stay off when JWKS is unset: %v", err)
 	}
 
@@ -37,38 +37,48 @@ func TestCapabilityAndServiceChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	read := mint(t, priv, "capability", "read", "file_1", time.Now().Add(time.Minute))
-	write := mint(t, priv, "capability", "write", "file_1", time.Now().Add(time.Minute))
-	otherFile := mint(t, priv, "capability", "read", "file_2", time.Now().Add(time.Minute))
-	access := mint(t, priv, "access", "read", "file_1", time.Now().Add(time.Minute))
-	service := mint(t, priv, "service", "", "", time.Now().Add(time.Minute))
-	expired := mint(t, priv, "capability", "read", "file_1", time.Now().Add(-time.Minute))
+	read := mint(t, priv, "capability", "read", "file_1", nil, time.Now().Add(time.Minute))
+	write := mint(t, priv, "capability", "write", "file_1", nil, time.Now().Add(time.Minute))
+	bound := mint(t, priv, "capability", "read", "file_1", []string{"h1", "h2"}, time.Now().Add(time.Minute))
+	otherFile := mint(t, priv, "capability", "read", "file_2", nil, time.Now().Add(time.Minute))
+	access := mint(t, priv, "access", "read", "file_1", nil, time.Now().Add(time.Minute))
+	service := mint(t, priv, "service", "", "", nil, time.Now().Add(time.Minute))
+	expired := mint(t, priv, "capability", "read", "file_1", nil, time.Now().Add(-time.Minute))
 
-	if err := authorizeCapability(ctxWith(read, "file_1"), "read", "file_1"); err != nil {
+	if err := authorizeCapability(ctxWith(read, "file_1"), "read", "file_1", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := authorizeCapability(ctxWith(write, "file_1"), "write", "file_1"); err != nil {
+	if err := authorizeCapability(ctxWith(write, "file_1"), "write", "file_1", "any"); err != nil {
 		t.Fatal(err)
 	}
-	if err := authorizeCapability(ctxWith(read, "file_1"), "write", "file_1"); err == nil {
+	if err := authorizeCapability(ctxWith(bound, "file_1"), "read", "file_1", "h1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := authorizeCapability(ctxWith(bound, "file_1"), "read", "file_1", "h9"); err == nil {
+		t.Fatal("chunk hash outside capability was accepted")
+	}
+	if err := authorizeCapability(ctxWith(bound, "file_1"), "read", "file_1", ""); err == nil {
+		t.Fatal("empty chunk hash accepted for bound capability")
+	}
+	if err := authorizeCapability(ctxWith(read, "file_1"), "write", "file_1", ""); err == nil {
 		t.Fatal("read capability allowed a write")
 	}
-	if err := authorizeCapability(ctxWith(otherFile, "file_1"), "read", "file_1"); err == nil {
+	if err := authorizeCapability(ctxWith(otherFile, "file_1"), "read", "file_1", ""); err == nil {
 		t.Fatal("capability for another file was accepted")
 	}
-	if err := authorizeCapability(ctxWith(access, "file_1"), "read", "file_1"); err == nil {
+	if err := authorizeCapability(ctxWith(access, "file_1"), "read", "file_1", ""); err == nil {
 		t.Fatal("access token was accepted for chunk I/O")
 	}
-	if err := authorizeCapability(ctxWith(service, "file_1"), "read", "file_1"); err == nil {
+	if err := authorizeCapability(ctxWith(service, "file_1"), "read", "file_1", ""); err == nil {
 		t.Fatal("service token was accepted as a capability")
 	}
-	if err := authorizeCapability(ctxWith(expired, "file_1"), "read", "file_1"); err == nil {
+	if err := authorizeCapability(ctxWith(expired, "file_1"), "read", "file_1", ""); err == nil {
 		t.Fatal("expired capability was accepted")
 	}
-	if err := authorizeCapability(context.Background(), "read", "file_1"); err == nil {
+	if err := authorizeCapability(context.Background(), "read", "file_1", ""); err == nil {
 		t.Fatal("missing credential was accepted")
 	}
-	if err := authorizeCapability(ctxWith(read, ""), "read", ""); err == nil {
+	if err := authorizeCapability(ctxWith(read, ""), "read", "", ""); err == nil {
 		t.Fatal("read with no request file id was accepted")
 	}
 
@@ -88,7 +98,7 @@ func ctxWith(raw, fileID string) context.Context {
 	return metadata.NewIncomingContext(context.Background(), metadata.Pairs(pairs...))
 }
 
-func mint(t *testing.T, priv ed25519.PrivateKey, typ, op, fileID string, exp time.Time) string {
+func mint(t *testing.T, priv ed25519.PrivateKey, typ, op, fileID string, hashes []string, exp time.Time) string {
 	t.Helper()
 	claims := tokenClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -96,9 +106,10 @@ func mint(t *testing.T, priv ed25519.PrivateKey, typ, op, fileID string, exp tim
 			Subject:   "alice",
 			ExpiresAt: jwt.NewNumericDate(exp),
 		},
-		FileID: fileID,
-		Op:     op,
-		Typ:    typ,
+		FileID:      fileID,
+		Op:          op,
+		ChunkHashes: hashes,
+		Typ:         typ,
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
 	tok.Header["kid"] = "c1"

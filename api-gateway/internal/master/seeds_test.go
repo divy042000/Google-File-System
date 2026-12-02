@@ -43,7 +43,30 @@ func TestResolveSeedsFallsBack(t *testing.T) {
 	}
 }
 
-func TestNotPrimaryDiscoversOnce(t *testing.T) {
+func TestIsRetriableMaster(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "not primary", err: status.Error(codes.FailedPrecondition, "not primary; primary=x"), want: true},
+		{name: "unavailable", err: status.Error(codes.Unavailable, "conn down"), want: true},
+		{name: "deadline", err: status.Error(codes.DeadlineExceeded, "timeout"), want: true},
+		{name: "canceled", err: status.Error(codes.Canceled, "canceled"), want: true},
+		{name: "other grpc", err: status.Error(codes.Internal, "boom"), want: false},
+		{name: "plain", err: fmt.Errorf("connection refused"), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsRetriableMaster(tc.err); got != tc.want {
+				t.Fatalf("IsRetriableMaster(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNotPrimaryDiscoversUpToThree(t *testing.T) {
 	discoveries := 0
 	calls := 0
 	c := &Client{
@@ -60,11 +83,11 @@ func TestNotPrimaryDiscoversOnce(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected the retried call to still fail")
 	}
-	if discoveries != 1 {
-		t.Fatalf("discoveries = %d, want 1", discoveries)
+	if discoveries != 2 {
+		t.Fatalf("discoveries = %d, want 2", discoveries)
 	}
-	if calls != 2 {
-		t.Fatalf("calls = %d, want 2", calls)
+	if calls != 3 {
+		t.Fatalf("calls = %d, want 3", calls)
 	}
 }
 
@@ -87,6 +110,34 @@ func TestNotPrimaryReadSucceedsOnSingleRetry(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("retried read: %v", err)
+	}
+	if discoveries != 1 {
+		t.Fatalf("discoveries = %d, want 1", discoveries)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+}
+
+func TestUnavailableRediscoverAndRetry(t *testing.T) {
+	discoveries := 0
+	calls := 0
+	c := &Client{
+		seeds: []string{"old:50052"},
+		discoverFn: func(context.Context, func(string) (*grpc.ClientConn, error), []string) (string, *grpc.ClientConn, error) {
+			discoveries++
+			return "new:50052", nil, nil
+		},
+	}
+	err := c.withPrimaryRetry(context.Background(), func() error {
+		calls++
+		if calls == 1 {
+			return status.Error(codes.Unavailable, "master unreachable")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("retried call: %v", err)
 	}
 	if discoveries != 1 {
 		t.Fatalf("discoveries = %d, want 1", discoveries)

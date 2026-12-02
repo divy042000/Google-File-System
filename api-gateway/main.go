@@ -11,6 +11,7 @@ import (
 	"api-gateway/internal/httpapi"
 	"api-gateway/internal/jwks"
 	"api-gateway/internal/master"
+	"api-gateway/internal/quota"
 )
 
 func main() {
@@ -52,6 +53,7 @@ func main() {
 		Master:        mc,
 		AuthURL:       authURL,
 		ServiceSecret: os.Getenv("SERVICE_CLIENT_SECRET"),
+		Quota:         quota.FromEnv(),
 	}
 	if err := listen(addr, srv.Handler()); err != nil {
 		log.Fatal(err)

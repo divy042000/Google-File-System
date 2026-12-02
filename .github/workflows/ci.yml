@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dir: auth-server
+          - dir: api-gateway
+          - dir: gfs-client
+          - dir: Master_Server
+            packages: ./server
+          - dir: Chunk_Servers/chunk_server_1
+          - dir: Chunk_Servers/chunk_server_2
+          - dir: Chunk_Servers/chunk_server_3
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22.x"
+      - name: Test
+        run: |
+          if [ -n "${{ matrix.packages }}" ]; then
+            go test ${{ matrix.packages }} -count=1
+          else
+            go test ./... -count=1
+          fi

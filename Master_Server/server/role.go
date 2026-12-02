@@ -83,4 +83,13 @@ func (ms *MasterServer) stepDown(reason string) {
 	}
 	log.Printf("⬇️ stepping down from primary: %s", reason)
 	ms.setRole(RoleStandby)
+	// Sync lease view so in-memory held/epoch clear when we no longer own the lease.
+	if ms.lease != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, err := ms.lease.RefreshView(ctx)
+		cancel()
+		if err != nil {
+			log.Printf("⚠️ refresh lease view after step-down: %v", err)
+		}
+	}
 }

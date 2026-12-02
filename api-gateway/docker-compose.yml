@@ -19,6 +19,8 @@ services:
       - MASTER_ADDRESS=master_server_container:50052
       - MASTER_SEEDS=master_server_container:50052,master_standby_container:50052
       - SERVICE_CLIENT_SECRET=${SERVICE_CLIENT_SECRET:-shardfs-service-secret}
+      - QUOTA_RPS=${QUOTA_RPS:-20}
+      - QUOTA_BURST=${QUOTA_BURST:-40}
       # Optional mTLS. Leave these unset to keep HTTP.
       # Set TLS_CERT_FILE and TLS_KEY_FILE to serve HTTPS.
       # Also set TLS_CLIENT_CA_FILE to require and verify client certificates.

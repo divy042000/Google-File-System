@@ -10,6 +10,7 @@ import (
 type FileWriteLease struct {
 	FileName  string
 	ClientID  string
+	DeviceID  string
 	ExpiresAt time.Time
 	Version   int32
 }
@@ -23,15 +24,19 @@ func newFileLeaseTable() *fileLeaseTable {
 	return &fileLeaseTable{byPath: map[string]FileWriteLease{}}
 }
 
-func (t *fileLeaseTable) Acquire(fileName, clientID string, ttl time.Duration) (FileWriteLease, error) {
+func (t *fileLeaseTable) Acquire(fileName, clientID, deviceID string, ttl time.Duration) (FileWriteLease, error) {
 	if t == nil {
 		return FileWriteLease{}, nil
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
-	if cur, ok := t.byPath[fileName]; ok && cur.ExpiresAt.After(now) && cur.ClientID != clientID {
-		return FileWriteLease{}, fmt.Errorf("write lease held by %s until %s", cur.ClientID, cur.ExpiresAt.UTC().Format(time.RFC3339))
+	if cur, ok := t.byPath[fileName]; ok && cur.ExpiresAt.After(now) {
+		sameClient := cur.ClientID == clientID
+		sameDevice := deviceID != "" && cur.DeviceID == deviceID
+		if !sameClient && !sameDevice {
+			return FileWriteLease{}, fmt.Errorf("write lease held by %s device=%s until %s", cur.ClientID, cur.DeviceID, cur.ExpiresAt.UTC().Format(time.RFC3339))
+		}
 	}
 	ver := int32(1)
 	if cur, ok := t.byPath[fileName]; ok {
@@ -40,6 +45,7 @@ func (t *fileLeaseTable) Acquire(fileName, clientID string, ttl time.Duration) (
 	lease := FileWriteLease{
 		FileName:  fileName,
 		ClientID:  clientID,
+		DeviceID:  deviceID,
 		ExpiresAt: now.Add(ttl),
 		Version:   ver,
 	}

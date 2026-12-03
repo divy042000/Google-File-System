@@ -51,6 +51,8 @@ type MasterServer struct {
 	chunkVersions sync.Map
 	// drainingServers are chunk servers being evacuated (Phase III).
 	drainingServers sync.Map
+	// syncHub fans out sync_events to SSE watchers.
+	syncHub *syncHub
 }
 
 type SafeMap struct {
@@ -178,6 +180,7 @@ func NewMasterServer() (*MasterServer, error) {
 		primaryAddr:     envOr("PRIMARY_ADDR", "master_server_container:50052"),
 		dedup:           NewDedupIndex(),
 		fileLeases:      newFileLeaseTable(),
+		syncHub:         newSyncHub(),
 	}
 	role := strings.ToLower(envOr("MASTER_ROLE", RolePrimary))
 	if role != RoleStandby {
@@ -451,6 +454,7 @@ func NewMasterServer() (*MasterServer, error) {
 					Error: err,
 				}
 			}
+			ms.recordSyncEvent("delete", req.FileName, "", req.ClientId, "", time.Now().UnixNano(), 0, nil)
 
 			if job.Response != nil {
 				job.Response <- JobResult{
@@ -676,6 +680,7 @@ func NewMasterServer() (*MasterServer, error) {
 	ms.StartDeleteRetryLoop()
 	ms.StartOrphanGCLoop()
 	ms.StartCompactionLoop()
+	ms.initSyncFeed(context.Background())
 	if ms.IsPrimary() {
 		if err := ms.rebuildChunkRefsFromMetadata(context.Background()); err != nil {
 			log.Printf("⚠️ rebuild chunk refs on start: %v", err)
@@ -1098,7 +1103,7 @@ func (ms *MasterServer) processRegisterFileJob(req *pb.RegisterFileRequest) (*pb
 		log.Printf("❌ Invalid chunk data: count=%d, sizes=%d, hashes=%d", req.ChunkCount, len(req.ChunkSizes), len(req.ChunkHashes))
 		return nil, status.Errorf(codes.InvalidArgument, "invalid chunk count or sizes/hashes")
 	}
-	if _, err := ms.fileLeases.Acquire(req.FileName, req.ClientId, 2*time.Minute); err != nil {
+	if _, err := ms.fileLeases.Acquire(req.FileName, req.ClientId, "", 2*time.Minute); err != nil {
 		return nil, status.Errorf(codes.Aborted, "write lease: %v", err)
 	}
 	defer ms.fileLeases.Release(req.FileName, req.ClientId)
@@ -1167,6 +1172,7 @@ func (ms *MasterServer) processRegisterFileJob(req *pb.RegisterFileRequest) (*pb
 		log.Printf("⚠️ failed to bump chunk refs for %s: %v", fileID, err)
 	}
 	ms.appendEvent(ctx, EventFileRegistered, fileMetadata)
+	ms.recordSyncEvent("put", fileMetadata.FileName, "", fileMetadata.ClientId, "", time.Now().UnixNano(), fileMetadata.TotalSize, fileMetadata.ChunkHashes)
 
 	// Construct response
 	log.Printf("✅ Registered file %s successfully", fileID)

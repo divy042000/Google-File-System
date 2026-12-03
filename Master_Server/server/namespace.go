@@ -209,6 +209,7 @@ func (ms *MasterServer) RenamePath(ctx context.Context, from, to, clientID strin
 		_ = ms.appendEvent(ctx, EventFileRegistered, fm)
 	}
 	_ = ms.appendEvent(ctx, EventPathRenamed, bson.M{"from": from, "to": to, "client_id": clientID})
+	ms.recordSyncEvent("rename", from, to, clientID, "", time.Now().UnixNano(), 0, nil)
 	return nil
 }
 

@@ -16,7 +16,7 @@ gfs-client ──login──► auth-server (:8081)
 | **api-gateway** | Verifies JWTs via cached JWKS, enforces RBAC, talks to master |
 | **Master** | Namespace, placement, heartbeats; primary + hot standby (Mongo lease + event log) |
 | **Chunk servers** | Single `chunkserver` module; three replicas store CDC chunks with chain replication |
-| **gfs-client** | Session CLI: login / write / read / append / list / ls / mkdir / rmdir / rename / delete |
+| **gfs-client** | Session CLI: login / write / read / append / list / ls / mkdir / rmdir / rename / delete / **sync** |
 
 ## Quick start
 
@@ -52,6 +52,24 @@ docker compose run --rm -e GATEWAY_URL=http://gateway:8080 gfs-client list
 docker compose run --rm -e GATEWAY_URL=http://gateway:8080 `
   -v ${PWD}/gfs-client/data:/data gfs-client read /data/demo/hello.txt /data/out.txt
 ```
+
+### Multi-device folder sync
+
+Keep a local folder mirrored with a remote prefix (other laptops pull the same prefix):
+
+```powershell
+gfs-client login admin --password admin-change-me
+gfs-client sync --local $HOME\ShardFS --remote /sync/me --device laptop-a --watch
+# on another machine (same account):
+gfs-client sync --local $HOME\ShardFS --remote /sync/me --device laptop-b --watch
+```
+
+- Local edits are uploaded (whole-file CDC overwrite).
+- Remote changes arrive via poll + optional SSE (`GET /v1/sync/watch`).
+- Conflicts **keep both**: `file (conflict-<device>).ext` plus upload of the sibling.
+- Offline writes queue under `.shardfs-sync/offline.json`.
+
+Details: [docs/SYNC.md](docs/SYNC.md).
 
 Default bootstrap admin: `admin` / `admin-change-me` (override via `BOOTSTRAP_ADMIN_*`).
 
@@ -94,3 +112,4 @@ Backup: [`deploy/BACKUP.md`](deploy/BACKUP.md).
 - Write leases + chunk version fencing on `ReportChunk`; drain/rebalance/compaction via `/v1/admin/*`.
 - Optional gRPC TLS: `GRPC_TLS_CA_FILE` (+ client cert/key for mTLS).
 - CDC defaults: min 16 MiB / avg 64 MiB / max 128 MiB (`SHARDFS_*_CHUNK_BYTES`).
+- Multi-device folder sync: `gfs-client sync` + `/v1/sync/changes` / `/v1/sync/watch` (see [docs/SYNC.md](docs/SYNC.md)).

@@ -16,6 +16,8 @@ func (ms *MasterServer) registerControlHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/servers/rebalance", ms.handleRebalance)
 	mux.HandleFunc("/v1/admin/status", ms.handleAdminStatus)
 	mux.HandleFunc("/v1/compaction/run", ms.handleCompaction)
+	mux.HandleFunc("/v1/sync/changes", ms.handleSyncChanges)
+	mux.HandleFunc("/v1/sync/watch", ms.handleSyncWatch)
 }
 
 func writeHTTPJSON(w http.ResponseWriter, code int, v any) {

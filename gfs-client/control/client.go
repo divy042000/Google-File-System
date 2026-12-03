@@ -184,6 +184,43 @@ func (c *Client) ListDir(path string) (map[string]any, error) {
 	return out, nil
 }
 
+// SyncChange is a remote mutation for multi-device sync.
+type SyncChange struct {
+	Seq      int64    `json:"seq"`
+	Op       string   `json:"op"`
+	Path     string   `json:"path"`
+	NewPath  string   `json:"new_path,omitempty"`
+	DeviceID string   `json:"device_id,omitempty"`
+	Version  int64    `json:"version"`
+	Size     int64    `json:"size,omitempty"`
+	Hashes   []string `json:"hashes,omitempty"`
+	Ts       int64    `json:"ts"`
+}
+
+func (c *Client) SyncChanges(since int64, prefix string) ([]SyncChange, int64, error) {
+	q := url.Values{}
+	q.Set("since", fmt.Sprintf("%d", since))
+	if prefix != "" {
+		q.Set("prefix", prefix)
+	}
+	var out struct {
+		Changes []SyncChange `json:"changes"`
+		Now     int64        `json:"now"`
+	}
+	if err := c.do(http.MethodGet, "/v1/sync/changes?"+q.Encode(), nil, &out); err != nil {
+		return nil, 0, err
+	}
+	return out.Changes, out.Now, nil
+}
+
+func (c *Client) Overwrite(req RegisterRequest) (*FileResult, error) {
+	var out FileResult
+	if err := c.do(http.MethodPut, "/v1/files", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Capability asks the gateway for a fresh chunk capability. The access token stays on this client.
 func (c *Client) Capability(fileID, fileName, op string) (string, error) {
 	var out struct {

@@ -63,6 +63,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/files", s.deleteFile)
 	mux.HandleFunc("POST /v1/capabilities", s.renewCapability)
 	mux.HandleFunc("POST /v1/capabilities/revoke-file", s.revokeFileCaps)
+	mux.HandleFunc("GET /v1/sync/changes", s.syncChanges)
+	mux.HandleFunc("GET /v1/sync/watch", s.syncWatch)
 	return mux
 }
 

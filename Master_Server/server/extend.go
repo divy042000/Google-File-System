@@ -80,7 +80,7 @@ func (ms *MasterServer) processAppendFileJob(req *pb.AppendFileRequest) (*pb.App
 	if err := validateNewChunks(req.ChunkSizes, req.ChunkHashes, req.ChunkCount, req.TotalSize); err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%s", err.Error())
 	}
-	if _, err := ms.fileLeases.Acquire(req.FileName, req.ClientId, 2*time.Minute); err != nil {
+	if _, err := ms.fileLeases.Acquire(req.FileName, req.ClientId, "", 2*time.Minute); err != nil {
 		return nil, status.Errorf(codes.Aborted, "write lease: %v", err)
 	}
 	defer ms.fileLeases.Release(req.FileName, req.ClientId)
@@ -143,6 +143,7 @@ func (ms *MasterServer) processAppendFileJob(req *pb.AppendFileRequest) (*pb.App
 	if err := ms.appendEvent(ctx, EventFileRegistered, updated); err != nil {
 		log.Printf("append event: %v", err)
 	}
+	ms.recordSyncEvent("put", updated.FileName, "", updated.ClientId, "", time.Now().UnixNano(), updated.TotalSize, updated.ChunkHashes)
 
 	return &pb.AppendFileResponse{
 		FileId:           existing.ID,

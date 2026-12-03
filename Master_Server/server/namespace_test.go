@@ -29,14 +29,14 @@ func TestImmediateChild(t *testing.T) {
 func TestFileLeaseAcquireConflict(t *testing.T) {
 	tab := newFileLeaseTable()
 	ttl := time.Minute
-	if _, err := tab.Acquire("/f", "a", ttl); err != nil {
+	if _, err := tab.Acquire("/f", "a", "dev-a", ttl); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tab.Acquire("/f", "b", ttl); err == nil {
+	if _, err := tab.Acquire("/f", "b", "dev-b", ttl); err == nil {
 		t.Fatal("expected conflict")
 	}
 	tab.Release("/f", "a")
-	if _, err := tab.Acquire("/f", "b", ttl); err != nil {
+	if _, err := tab.Acquire("/f", "b", "dev-b", ttl); err != nil {
 		t.Fatal(err)
 	}
 }

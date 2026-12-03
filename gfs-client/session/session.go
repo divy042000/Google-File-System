@@ -54,8 +54,17 @@ func (s *Session) Close() {
 	}
 }
 
+// SyncPut uploads localPath to remotePath, replacing any existing remote file.
+func (s *Session) SyncPut(localPath, remotePath string, cfg chunking.Config) error {
+	return s.writeWith(localPath, remotePath, cfg, true)
+}
+
 // Write chunks localPath with FastCDC and stores it at remotePath.
 func (s *Session) Write(localPath, remotePath string, cfg chunking.Config) error {
+	return s.writeWith(localPath, remotePath, cfg, false)
+}
+
+func (s *Session) writeWith(localPath, remotePath string, cfg chunking.Config, overwrite bool) error {
 	remotePath, err := canonicalRemote(remotePath)
 	if err != nil {
 		return err
@@ -90,7 +99,7 @@ func (s *Session) Write(localPath, remotePath string, cfg chunking.Config) error
 		totalSize += desc.Size
 	}
 	meta := metadata.NewFileMetadata(remotePath, totalSize, chunkSizes, chunkHashes, "")
-	reg, err := s.control.Register(control.RegisterRequest{
+	req := control.RegisterRequest{
 		FileName:        meta.FileName,
 		FileFormat:      meta.FileFormat,
 		TotalSize:       meta.TotalSize,
@@ -101,7 +110,17 @@ func (s *Session) Write(localPath, remotePath string, cfg chunking.Config) error
 		Priority:        int32(meta.Priority),
 		RedundancyLevel: int32(meta.RedundancyLevel),
 		CompressionUsed: meta.CompressionUsed,
-	})
+	}
+	var reg *control.FileResult
+	if overwrite {
+		reg, err = s.control.Overwrite(req)
+		if err != nil {
+			// Fall back to register when file does not exist yet.
+			reg, err = s.control.Register(req)
+		}
+	} else {
+		reg, err = s.control.Register(req)
+	}
 	if err != nil {
 		return fmt.Errorf("register %s: %w", remotePath, err)
 	}
